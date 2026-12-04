@@ -121,11 +121,15 @@ function matchNum(s: string): string {
 }
 
 function isYes(t: string): boolean {
-  return /(\byes\b|\byeah\b|\bok(ay)?\b|\bsure\b|confirm|\bhaan\b|\bha\b|\bhoy\b|\bchalel\b|\bbarobar\b|\btheek\b|हाँ|हां|होय|\bho\b|ठीक|बरोबर|चालेल)/i.test(t);
+  return /(?:\byes\b|\byeah\b|\byep\b|\byup\b|\bok(?:ay)?\b|\bsure\b|\bconfirm(?:ed)?\b|\bdone\b|\bfix\b|\bbook\b|\bhaan\b|\bhaa\b|\bha\b|\bji\b|\bhoy\b|\bho\b|\bchalel\b|\bchalega\b|\bbarobar\b|\btheek\b|\bthik\b|\bnakki\b|\bpakka\b|\bkarun\s*taka?\b|\bkrun\s*taka?\b|\bkar\s*do\b|\bkardo\b|\bkara\b|\bkra\b|(?:^|[\s,।.!?])(?:होय|हो|हाँ|हां|जी|ठीक|बरोबर|चालेल|नक्की|पक्कं|पक्का|करा|करो|डन|ओके|कन्फर्म|फिक्स)(?=$|[\s,।.!?])|करून टाका|करून टाक|करून द्या|बुक करा|कर दो|बुक कर दो|पक्का कर दो)/i.test(
+    t,
+  );
 }
 
 function isNo(t: string): boolean {
-  return /(\bno\b|nahi|nahin|naahi|nako|नहीं|नाही|नको|change|badlo|badla)/i.test(t);
+  return /(?:\bno\b|\bnahi\b|\bnahin\b|\bnaahi\b|\bnako\b|\bnaka\b|\bmat\b|\bchange\b|\bbadlo\b|\bbadla\b|\bcancel\b|\bdusri\b|\bdusra\b|(?:^|[\s,।.!?])(?:नाही|नहीं|नको|नका|मत|कॅन्सल|बदला|बदलो|दुसरी|दूसरी)(?=$|[\s,।.!?])|वेळ बदला|टाइम बदलो)/i.test(
+    t,
+  );
 }
 
 function detectLanguageSelection(raw: string): LanguageCode | null {
@@ -345,13 +349,24 @@ export function runStaticClinicTurn(params: {
         replyText = copyFor(activeLang).confirm(s);
       }
     } else if (step === 'confirm') {
+      const maybeNewSlot = parseSlot(userText, clinic.openHour, clinic.closeHour, activeLang);
       if (isNo(norm)) {
-        nextStep = 'slot';
-        replyText = copyFor(activeLang).slotAgain;
-      } else if (isYes(norm)) {
+        if (maybeNewSlot) {
+          extracted.slotText = maybeNewSlot;
+          nextStep = 'confirm';
+          replyText = copyFor(activeLang).confirm(maybeNewSlot);
+        } else {
+          nextStep = 'slot';
+          replyText = copyFor(activeLang).slotAgain;
+        }
+      } else if (isYes(norm) || isYes(userText)) {
         extracted.confirmed = true;
         nextStep = 'done';
         replyText = copyFor(activeLang).done(extracted.name || 'Patient', extracted.slotText || 'your slot');
+      } else if (maybeNewSlot) {
+        extracted.slotText = maybeNewSlot;
+        nextStep = 'confirm';
+        replyText = copyFor(activeLang).confirm(maybeNewSlot);
       } else {
         replyText = copyFor(activeLang).retry;
       }

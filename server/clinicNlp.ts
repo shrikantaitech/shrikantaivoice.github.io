@@ -167,3 +167,34 @@ export function getLanguageConfirmReply(lang: LanguageCode): string {
   return "Of course, let's speak in English! Tell me, how can I help you today?";
 }
 
+const CONFIRM_NO_RE =
+  /(?:\bno\b|\bnahi\b|\bnahin\b|\bnaahi\b|\bnako\b|\bnaka\b|\bmat\b|\bchange\b|\bbadlo\b|\bbadla\b|\bcancel\b|\bdusri\b|\bdusra\b|(?:^|[\s,।.!?])(?:नाही|नहीं|नको|नका|मत|कॅन्सल|बदला|बदलो|दुसरी|दूसरी)(?=$|[\s,।.!?])|वेळ बदला|टाइम बदलो)/i;
+
+const CONFIRM_YES_RE =
+  /(?:\byes\b|\byeah\b|\byep\b|\byup\b|\bok(?:ay)?\b|\bsure\b|\bconfirm(?:ed)?\b|\bdone\b|\bfix\b|\bbook\b|\bhaan\b|\bhaa\b|\bha\b|\bji\b|\bhoy\b|\bho\b|\bchalel\b|\bchalega\b|\bbarobar\b|\btheek\b|\bthik\b|\bnakki\b|\bpakka\b|\bkarun\s*taka?\b|\bkrun\s*taka?\b|\bkar\s*do\b|\bkardo\b|\bkara\b|\bkra\b|(?:^|[\s,।.!?])(?:होय|हो|हाँ|हां|जी|ठीक|बरोबर|चालेल|नक्की|पक्कं|पक्का|करा|करो|डन|ओके|कन्फर्म|फिक्स)(?=$|[\s,।.!?])|करून टाका|करून टाक|करून द्या|बुक करा|कर दो|बुक कर दो|पक्का कर दो)/i;
+
+export function detectConfirmationIntent(raw: string): 'yes' | 'no' | null {
+  const t = raw.trim().toLowerCase();
+  if (!t) return null;
+  if (CONFIRM_NO_RE.test(t)) return 'no';
+  if (CONFIRM_YES_RE.test(t)) return 'yes';
+  return null;
+}
+
+export function getBookingConfirmedReply(
+  lang: LanguageCode,
+  clinic: ClinicConfig,
+  patientName?: string,
+  slotText?: string,
+): string {
+  const name = patientName?.trim() || (lang === 'en' ? 'there' : '');
+  const slot = slotText?.trim() || (lang === 'mr' ? 'तुमची वेळ' : lang === 'hi' ? 'आपका स्लॉट' : 'your slot');
+  if (lang === 'mr') {
+    return `झालं बघा${name ? ` ${name}` : ''}! मी ${clinic.clinicName} साठी ${slot} चं बुकिंग पक्कं केलं आहे.`;
+  }
+  if (lang === 'hi') {
+    return `हो गया${name ? ` ${name} जी` : ''}! मैंने ${clinic.clinicName} के लिए ${slot} पक्का कर दिया है।`;
+  }
+  return `All set${name ? `, ${name}` : ''}! I've confirmed ${slot} at ${clinic.clinicName}.`;
+}
+

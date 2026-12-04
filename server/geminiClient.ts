@@ -164,7 +164,7 @@ export async function runFastVoiceTurn(params: {
     `Known: name="${params.currentTicket.name ?? ''}", mobile="${params.currentTicket.phone ?? ''}", reason="${params.currentTicket.reason ?? ''}", slot="${params.currentTicket.slotText ?? ''}".`,
     `Recent: ${params.history.slice(-4).map((h) => `${h.role}: ${h.text}`).join(' | ')}`,
     `Caller just said: "${params.userText}"`,
-    `TASK: Answer exactly what the caller said/asked in their language (en, hi in Devanagari, or mr in Puneri Devanagari), then guide naturally to the next missing step if booking. Keep replyText crisp (1-2 short natural spoken sentences).`,
+    `TASK: Answer exactly what the caller said/asked in their language (en, hi in Devanagari, or mr in Puneri Devanagari), then guide naturally to the next missing step if booking. If Step is "confirm" and they agree (even casually like "हो करून टाका", "ho krun taka", "चालेल", "पक्कं करा", "haan kar do", "ok book"), set confirmed=true and nextStep="done" immediately. Keep replyText crisp (1-2 short natural spoken sentences).`,
   ].join('\n');
 
   const responseStream = await ai.models.generateContentStream({

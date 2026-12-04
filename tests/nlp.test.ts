@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  detectConfirmationIntent,
   detectPreferredLanguage,
   detectUrgency,
   extractIndianMobile,
@@ -79,6 +80,43 @@ describe('Multi-Language Clinic NLP & AWS Lambda Handler', () => {
     });
     expect(romanMrTurn.ticket.language).toBe('mr');
     expect(romanMrTurn.replyText).toContain('नाव');
+
+    expect(detectConfirmationIntent('ho krun taka')).toBe('yes');
+    expect(detectConfirmationIntent('हो करून टाका')).toBe('yes');
+    expect(detectConfirmationIntent('करून टाका')).toBe('yes');
+    expect(detectConfirmationIntent('नको, वेळ बदला')).toBe('no');
+
+    const confirmMrRoman = runStaticClinicTurn({
+      sessionId: 'sess-conf-1',
+      lang: 'mr',
+      step: 'confirm',
+      userText: 'ho krun taka',
+      clinic,
+      currentTicket: {
+        name: 'Shrikant',
+        phone: '9876543210',
+        reason: 'दात दुखतोय',
+        slotText: 'उद्या सकाळी ११ वाजता',
+      },
+    });
+    expect(confirmMrRoman.step).toBe('done');
+    expect(confirmMrRoman.extracted.confirmed).toBe(true);
+
+    const confirmMrDevanagari = runStaticClinicTurn({
+      sessionId: 'sess-conf-2',
+      lang: 'mr',
+      step: 'confirm',
+      userText: 'हो करून टाका',
+      clinic,
+      currentTicket: {
+        name: 'Shrikant',
+        phone: '9876543210',
+        reason: 'दात दुखतोय',
+        slotText: 'उद्या सकाळी ११ वाजता',
+      },
+    });
+    expect(confirmMrDevanagari.step).toBe('done');
+    expect(confirmMrDevanagari.extracted.confirmed).toBe(true);
   });
 
   it('detects urgent clinical symptoms across English, Hindi, and Marathi', () => {

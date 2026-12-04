@@ -21,10 +21,12 @@ import {
   type AuthenticatedRequest,
 } from './server/auth.ts';
 import {
+  detectConfirmationIntent,
   detectPreferredLanguage,
   detectTurnLanguage,
   detectUrgency,
   extractIndianMobile,
+  getBookingConfirmedReply,
   getLanguageConfirmReply,
   getUrgentHandoverMessage,
   isPureLanguageChoice,
@@ -425,6 +427,61 @@ async function processClinicTurn(input: ClinicTurnInput) {
 
   const turnLang = detectTurnLanguage(userText, lang);
   const effectiveStep: ReceptionistStep = step === 'language' ? 'reason' : step;
+
+  // Deterministic fast confirmation at 'confirm' stage so Indian phrases like "हो करून टाका" / "ho krun taka" / "haan kar do" confirm immediately without looping
+  if (effectiveStep === 'confirm') {
+    const confirmIntent = detectConfirmationIntent(userText);
+    const maybeNewSlot = parsePreferredSlot(userText, clinic.openHour, clinic.closeHour);
+    if (confirmIntent === 'yes' && !maybeNewSlot) {
+      const latencyMs = Math.max(3, Math.round(performance.now() - t0));
+      const replyText = getBookingConfirmedReply(
+        turnLang,
+        clinic,
+        currentTicket.name,
+        currentTicket.slotText,
+      );
+      const ticket = upsertTicket({
+        id: sessionId,
+        clinicId: clinic.clinicId,
+        clinicName: clinic.clinicName,
+        language: turnLang,
+        patientName: currentTicket.name,
+        mobile: currentTicket.phone,
+        reason: currentTicket.reason,
+        preferredSlot: currentTicket.slotText,
+        status: 'confirmed',
+        latencyMs,
+      });
+      broadcastTicketUpdate(ticket);
+      const turnLog = recordTurnTelemetry({
+        sessionId,
+        language: turnLang,
+        latencyMs,
+        ttfbMs: latencyMs,
+        message: `Booking confirmed (${turnLang}) in ${latencyMs}ms`,
+      });
+      broadcastTelemetry('log:new', turnLog);
+      broadcastTelemetry('analytics:update', getAnalyticsSnapshot());
+
+      return {
+        replyText,
+        step: 'done' as ReceptionistStep,
+        urgent: false,
+        extracted: {
+          name: currentTicket.name,
+          phone: currentTicket.phone,
+          reason: currentTicket.reason,
+          slotText: currentTicket.slotText,
+          confirmed: true,
+        },
+        latencyMs,
+        ttfbMs: latencyMs,
+        engine: 'gemini-2.5-flash' as const,
+        ticket,
+      };
+    }
+  }
+
   const aiResult = await runFastVoiceTurn({
     clinic,
     lang: turnLang,
