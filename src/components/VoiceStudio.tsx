@@ -196,6 +196,23 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   ticketRef.current = ticket;
 
   const sendTurnRef = useRef<(text: string) => Promise<void>>(async () => {});
+  const autoDisconnectTimerRef = useRef<number | null>(null);
+  const stopCallRef = useRef<(endMessage?: string) => void>(() => {});
+
+  const scheduleAutoDisconnect = useCallback((token: number, delayMs = 350) => {
+    if (autoDisconnectTimerRef.current !== null) {
+      window.clearTimeout(autoDisconnectTimerRef.current);
+    }
+    autoDisconnectTimerRef.current = window.setTimeout(() => {
+      autoDisconnectTimerRef.current = null;
+      if (!callActiveRef.current || token !== speakTokenRef.current) return;
+      const msg =
+        stepRef.current === 'handover'
+          ? 'Handed to clinic staff · Call ended.'
+          : 'Booking confirmed · Call ended.';
+      stopCallRef.current(msg);
+    }, delayMs);
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.speechSynthesis) return;
@@ -223,13 +240,21 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         audioRef.current.interruptOutput();
       }
       if (callActiveRef.current) {
-        setOrbMode('listening');
+        if (stepRef.current === 'done' || stepRef.current === 'handover') {
+          stopCallRef.current(
+            stepRef.current === 'handover'
+              ? 'Handed to clinic staff · Call ended.'
+              : 'Booking confirmed · Call ended.',
+          );
+        } else {
+          setOrbMode('listening');
+        }
       }
     }
   }, [soundOn]);
 
   useEffect(() => {
-    if (!callActive) {
+    if (!callActive && stepRef.current === 'idle') {
       setStatusText(`Aditi at ${clinic.clinicName} is ready.`);
     }
   }, [clinic.clinicName, callActive]);
@@ -388,6 +413,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                 startBrowserListening();
               } else {
                 setOrbMode('idle');
+                scheduleAutoDisconnect(myToken, soundOnRef.current ? 350 : 150);
               }
             };
 
@@ -636,7 +662,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         startBrowserListening();
       }, 280);
     }
-  }, [apiBase, backendAvailable, stopBrowserListening, stopBrowserMicMonitor]);
+  }, [apiBase, backendAvailable, scheduleAutoDisconnect, stopBrowserListening, stopBrowserMicMonitor]);
 
   const pickBestVoice = (voices: SpeechSynthesisVoice[], langCode: LanguageCode): SpeechSynthesisVoice | undefined => {
     const bcp = LANG_COPY[langCode].code.toLowerCase();
@@ -686,6 +712,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
           startBrowserListening();
         } else {
           setOrbMode('idle');
+          scheduleAutoDisconnect(myToken, soundOnRef.current ? 350 : 150);
         }
       };
 
@@ -745,7 +772,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         startSpeaking();
       }
     },
-    [startBrowserListening, stopBrowserListening, stopBrowserMicMonitor],
+    [scheduleAutoDisconnect, startBrowserListening, stopBrowserListening, stopBrowserMicMonitor],
   );
 
   const speakNaturalResponse = useCallback(
@@ -781,6 +808,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
           startBrowserListening();
         } else {
           setOrbMode('idle');
+          scheduleAutoDisconnect(myToken, soundOnRef.current ? 350 : 150);
         }
       };
 
@@ -838,7 +866,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         }
       })();
     },
-    [apiBase, backendAvailable, speakBrowserTts, startBrowserListening, stopBrowserListening, stopBrowserMicMonitor],
+    [apiBase, backendAvailable, scheduleAutoDisconnect, speakBrowserTts, startBrowserListening, stopBrowserListening, stopBrowserMicMonitor],
   );
 
   const sampleMic = useCallback((binsOut: Uint8Array) => {
@@ -857,7 +885,11 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     return { level: 0, hasBins: false };
   }, []);
 
-  const stopCall = useCallback(() => {
+  const stopCall = useCallback((endMessage = 'Call ended.') => {
+    if (autoDisconnectTimerRef.current !== null) {
+      window.clearTimeout(autoDisconnectTimerRef.current);
+      autoDisconnectTimerRef.current = null;
+    }
     callActiveRef.current = false;
     usingWsVoiceRef.current = false;
     isSpeakingRef.current = false;
@@ -870,7 +902,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     stopBrowserListening();
     setCallActive(false);
     setOrbMode('idle');
-    setStatusText('Call ended.');
+    setStatusText(endMessage);
     if (wsRef.current) {
       try {
         wsRef.current.close();
@@ -888,6 +920,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     }
   }, [stopBrowserListening]);
 
+  stopCallRef.current = stopCall;
+
   useEffect(() => {
     return () => {
       stopCall();
@@ -895,6 +929,10 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   }, [stopCall]);
 
   const startCall = async () => {
+    if (autoDisconnectTimerRef.current !== null) {
+      window.clearTimeout(autoDisconnectTimerRef.current);
+      autoDisconnectTimerRef.current = null;
+    }
     const sid = crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`;
     sessionIdRef.current = sid;
     historyRef.current = [];
@@ -1097,6 +1135,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
             startBrowserListening();
           } else {
             setOrbMode('idle');
+            scheduleAutoDisconnect(myToken, soundOnRef.current ? 350 : 150);
           }
         };
 
@@ -1196,6 +1235,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       backendAvailable,
       clinic,
       onTicketUpdated,
+      scheduleAutoDisconnect,
       speakNaturalResponse,
       startBrowserListening,
       stopBrowserListening,
@@ -1437,7 +1477,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
               ) : (
                 <button
                   type="button"
-                  onClick={stopCall}
+                  onClick={() => stopCall()}
                   className="inline-flex items-center gap-2 px-7 py-3 rounded-full bg-[#FF3B30] hover:bg-[#E6352B] text-white font-semibold text-sm shadow-[0_6px_18px_rgba(255,59,48,0.24)] transition-all whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <PhoneOff className="w-4 h-4" />
