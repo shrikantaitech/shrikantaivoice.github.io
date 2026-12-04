@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Copy,
-  Mic,
   Phone,
   PhoneOff,
   Send,
@@ -86,7 +85,6 @@ export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated
   const [typedInput, setTypedInput] = useState('');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [copiedSummary, setCopiedSummary] = useState(false);
-  const [micAvailable, setMicAvailable] = useState(true);
 
   const [ticket, setTicket] = useState<{
     id: string;
@@ -131,7 +129,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<VoiceAudioPipeline | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
-  const missesRef = useRef(0);
+  const listenRetryTimerRef = useRef<number | null>(null);
+  const isSpeakingRef = useRef(false);
   const micBlockedRef = useRef(false);
   const usingWsVoiceRef = useRef(false);
   const speakTokenRef = useRef(0);
@@ -174,6 +173,10 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   }, []);
 
   const stopBrowserListening = useCallback(() => {
+    if (listenRetryTimerRef.current !== null) {
+      window.clearTimeout(listenRetryTimerRef.current);
+      listenRetryTimerRef.current = null;
+    }
     if (recognitionRef.current) {
       const rec = recognitionRef.current;
       recognitionRef.current = null;
@@ -187,37 +190,36 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   }, []);
 
   const startBrowserListening = useCallback(() => {
-    if (!callActiveRef.current || usingWsVoiceRef.current) return;
-    const SR = getSpeechRecognitionCtor();
-    if (!SR) {
-      setMicAvailable(false);
-      setOrbMode('idle');
-      setStatusText('Tap a button below or type your answer.');
+    if (
+      !callActiveRef.current ||
+      usingWsVoiceRef.current ||
+      isSpeakingRef.current ||
+      micBlockedRef.current
+    ) {
       return;
     }
-    if (micBlockedRef.current) {
-      setMicAvailable(false);
+    const SR = getSpeechRecognitionCtor();
+    if (!SR) {
       setOrbMode('idle');
-      setStatusText('Microphone blocked. Allow mic access or use buttons and typing.');
+      setStatusText('Use the quick buttons below or type your answer.');
       return;
     }
 
     stopBrowserListening();
     const rec = new SR();
     let gotResult = false;
+    let transientDelayMs = 260;
     rec.lang = LANG_COPY[langRef.current].code;
     rec.interimResults = false;
     rec.maxAlternatives = 1;
 
     rec.onstart = () => {
-      setMicAvailable(true);
       setOrbMode('listening');
-      setStatusText('Listening… speak now.');
+      setStatusText('Listening… speak anytime.');
     };
 
     rec.onresult = (event) => {
       gotResult = true;
-      missesRef.current = 0;
       const spoken = event.results?.[0]?.[0]?.transcript ?? '';
       if (spoken.trim()) {
         void sendTurnRef.current(spoken);
@@ -227,42 +229,58 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     rec.onerror = (event) => {
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
         micBlockedRef.current = true;
-        setMicAvailable(false);
         setOrbMode('idle');
         setStatusText('Microphone blocked. Allow mic access or use buttons and typing.');
+      } else if (event.error === 'audio-capture') {
+        micBlockedRef.current = true;
+        setOrbMode('idle');
+        setStatusText('No microphone detected. Use buttons or type your answer.');
+      } else if (event.error === 'network') {
+        transientDelayMs = 900;
       }
     };
 
     rec.onend = () => {
       if (recognitionRef.current !== rec) return;
       recognitionRef.current = null;
-      if (gotResult || !callActiveRef.current || micBlockedRef.current || usingWsVoiceRef.current) return;
-      missesRef.current += 1;
-      if (missesRef.current < 3) {
-        startBrowserListening();
-      } else {
-        setOrbMode('idle');
-        setStatusText('Tap the mic to speak, use a button, or type.');
+      if (
+        gotResult ||
+        !callActiveRef.current ||
+        micBlockedRef.current ||
+        usingWsVoiceRef.current ||
+        isSpeakingRef.current
+      ) {
+        return;
       }
+      listenRetryTimerRef.current = window.setTimeout(() => {
+        listenRetryTimerRef.current = null;
+        startBrowserListening();
+      }, transientDelayMs);
     };
 
     recognitionRef.current = rec;
     try {
       rec.start();
     } catch {
-      setOrbMode('idle');
-      setStatusText('Tap the mic to speak, use a button, or type.');
+      recognitionRef.current = null;
+      listenRetryTimerRef.current = window.setTimeout(() => {
+        listenRetryTimerRef.current = null;
+        startBrowserListening();
+      }, 450);
     }
   }, [stopBrowserListening]);
 
   const speakBrowserTts = useCallback(
     (text: string, autoListenAfter = true) => {
       stopBrowserListening();
+      isSpeakingRef.current = true;
       const myToken = ++speakTokenRef.current;
 
       const finishTurn = () => {
-        if (myToken !== speakTokenRef.current || !callActiveRef.current) return;
-        if (autoListenAfter) {
+        if (myToken !== speakTokenRef.current) return;
+        isSpeakingRef.current = false;
+        if (!callActiveRef.current) return;
+        if (autoListenAfter && !usingWsVoiceRef.current) {
           startBrowserListening();
         } else {
           setOrbMode('idle');
@@ -308,6 +326,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   const stopCall = useCallback(() => {
     callActiveRef.current = false;
     usingWsVoiceRef.current = false;
+    isSpeakingRef.current = false;
     speakTokenRef.current += 1;
     stopBrowserListening();
     setCallActive(false);
@@ -340,11 +359,10 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     const sid = crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`;
     sessionIdRef.current = sid;
     historyRef.current = [];
-    missesRef.current = 0;
+    isSpeakingRef.current = false;
     micBlockedRef.current = false;
     setTranscript([]);
     setElapsedSec(0);
-    setMicAvailable(Boolean(getSpeechRecognitionCtor()) || backendAvailable);
     setTicket({
       id: sid,
       name: '',
@@ -392,7 +410,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     audioRef.current = audio;
 
     const switchToBrowserTwoWayFallback = () => {
-      if (!usingWsVoiceRef.current) return;
+      if (!usingWsVoiceRef.current || !callActiveRef.current) return;
       usingWsVoiceRef.current = false;
       audio.stopAll();
       audioRef.current = null;
@@ -409,7 +427,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       };
 
       if (msg.type === 'ready') {
-        setStatusText('Listening… speak naturally, tap a button, or type.');
+        setStatusText('Listening… speak anytime, tap a button, or type.');
         setOrbMode('listening');
       } else if (msg.type === 'audio' && msg.data) {
         if (soundOnRef.current) {
@@ -419,11 +437,13 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       } else if (msg.type === 'interrupted') {
         audio.interruptOutput();
         setOrbMode('listening');
+        setStatusText('Listening… speak anytime.');
       } else if (msg.type === 'input_transcript' && msg.text) {
         appendLog('user', msg.text);
       } else if (msg.type === 'output_transcript' && msg.text) {
         appendLog('agent', msg.text);
         setOrbMode('listening');
+        setStatusText('Listening… speak anytime, tap a button, or type.');
       } else if (msg.type === 'ticket' && msg.ticket) {
         const t = msg.ticket;
         setTicket({
@@ -454,6 +474,12 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
 
     ws.onerror = () => {
       switchToBrowserTwoWayFallback();
+    };
+
+    ws.onclose = () => {
+      if (callActiveRef.current && usingWsVoiceRef.current) {
+        switchToBrowserTwoWayFallback();
+      }
     };
 
     try {
@@ -543,8 +569,15 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         });
         const data = (await res.json()) as VoiceTurnResult;
         if (!res.ok) {
+          isSpeakingRef.current = false;
           setOrbMode('idle');
           setStatusText('Could not reach Aditi just now. Please try again.');
+          if (!usingWsVoiceRef.current && callActiveRef.current) {
+            listenRetryTimerRef.current = window.setTimeout(() => {
+              listenRetryTimerRef.current = null;
+              startBrowserListening();
+            }, 900);
+          }
           return;
         }
 
@@ -570,14 +603,30 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         if (data.step === 'done' || data.step === 'handover') {
           setStatusText(data.urgent ? 'Handed to clinic staff.' : 'Booking request ready.');
         } else {
-          setStatusText('Your turn — speak, tap a button, or type.');
+          setStatusText('Aditi is speaking…');
         }
       } catch {
+        isSpeakingRef.current = false;
         setOrbMode('idle');
         setStatusText('Connection lost. Please try again.');
+        if (!usingWsVoiceRef.current && callActiveRef.current) {
+          listenRetryTimerRef.current = window.setTimeout(() => {
+            listenRetryTimerRef.current = null;
+            startBrowserListening();
+          }, 900);
+        }
       }
     },
-    [apiBase, appendLog, backendAvailable, clinic, onTicketUpdated, speakBrowserTts, stopBrowserListening],
+    [
+      apiBase,
+      appendLog,
+      backendAvailable,
+      clinic,
+      onTicketUpdated,
+      speakBrowserTts,
+      startBrowserListening,
+      stopBrowserListening,
+    ],
   );
 
   sendTurnRef.current = sendTurn;
@@ -747,42 +796,14 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                   <span>{transcript.length > 0 ? 'Call again' : 'Start call'}</span>
                 </button>
               ) : (
-                <>
-                  {micAvailable && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        missesRef.current = 0;
-                        micBlockedRef.current = false;
-                        speakTokenRef.current += 1;
-                        if (typeof window !== 'undefined' && window.speechSynthesis) {
-                          window.speechSynthesis.cancel();
-                        }
-                        if (audioRef.current) {
-                          audioRef.current.interruptOutput();
-                        }
-                        if (!usingWsVoiceRef.current) {
-                          startBrowserListening();
-                        } else {
-                          setOrbMode('listening');
-                          setStatusText('Listening… speak now.');
-                        }
-                      }}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F5B83D] hover:bg-[#E5A82E] text-[#3A2600] text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <Mic className="w-4 h-4" />
-                      <span>Tap to speak</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={stopCall}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#E5566B] hover:bg-[#D14257] text-white font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <PhoneOff className="w-4 h-4" />
-                    <span>End call</span>
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={stopCall}
+                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#E5566B] hover:bg-[#D14257] text-white font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+                >
+                  <PhoneOff className="w-4 h-4" />
+                  <span>End call</span>
+                </button>
               )}
             </div>
 
