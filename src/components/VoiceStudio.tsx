@@ -106,15 +106,52 @@ export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated
     status: 'in_progress',
   });
 
+interface BrowserSpeechRecognition extends EventTarget {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  start: () => void;
+  abort: () => void;
+  onstart: (() => void) | null;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+}
+
+function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: new () => BrowserSpeechRecognition;
+    webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+  };
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
+
   const sessionIdRef = useRef<string>('');
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<VoiceAudioPipeline | null>(null);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const missesRef = useRef(0);
+  const micBlockedRef = useRef(false);
+  const usingWsVoiceRef = useRef(false);
+  const speakTokenRef = useRef(0);
   const historyRef = useRef<Array<{ role: 'user' | 'model'; text: string }>>([]);
   const soundOnRef = useRef(soundOn);
   soundOnRef.current = soundOn;
 
   const langRef = useRef(lang);
   langRef.current = lang;
+
+  const callActiveRef = useRef(callActive);
+  callActiveRef.current = callActive;
+
+  const stepRef = useRef(step);
+  stepRef.current = step;
+
+  const ticketRef = useRef(ticket);
+  ticketRef.current = ticket;
+
+  const sendTurnRef = useRef<(text: string) => Promise<void>>(async () => {});
 
   useEffect(() => {
     if (!callActive) {
@@ -136,25 +173,143 @@ export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated
     historyRef.current.push({ role: who === 'agent' ? 'model' : 'user', text });
   }, []);
 
-  const speakBrowserTts = useCallback((text: string) => {
-    if (!soundOnRef.current || typeof window === 'undefined' || !window.speechSynthesis) return;
-    const synth = window.speechSynthesis;
-    synth.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    const code = LANG_COPY[langRef.current].code;
-    const voices = synth.getVoices();
-    const match =
-      voices.find((v) => v.lang.replace('_', '-').toLowerCase() === code.toLowerCase()) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith(code.slice(0, 2))) ||
-      (langRef.current === 'mr' ? voices.find((v) => v.lang.toLowerCase().startsWith('hi')) : undefined);
-    if (match) utter.voice = match;
-    utter.lang = match?.lang || code;
-    utter.onstart = () => setOrbMode('speaking');
-    utter.onend = () => setOrbMode('idle');
-    synth.speak(utter);
+  const stopBrowserListening = useCallback(() => {
+    if (recognitionRef.current) {
+      const rec = recognitionRef.current;
+      recognitionRef.current = null;
+      rec.onend = null;
+      try {
+        rec.abort();
+      } catch {
+        // Ignore abort errors
+      }
+    }
   }, []);
 
+  const startBrowserListening = useCallback(() => {
+    if (!callActiveRef.current || usingWsVoiceRef.current) return;
+    const SR = getSpeechRecognitionCtor();
+    if (!SR) {
+      setMicAvailable(false);
+      setOrbMode('idle');
+      setStatusText('Tap a button below or type your answer.');
+      return;
+    }
+    if (micBlockedRef.current) {
+      setMicAvailable(false);
+      setOrbMode('idle');
+      setStatusText('Microphone blocked. Allow mic access or use buttons and typing.');
+      return;
+    }
+
+    stopBrowserListening();
+    const rec = new SR();
+    let gotResult = false;
+    rec.lang = LANG_COPY[langRef.current].code;
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+
+    rec.onstart = () => {
+      setMicAvailable(true);
+      setOrbMode('listening');
+      setStatusText('Listening… speak now.');
+    };
+
+    rec.onresult = (event) => {
+      gotResult = true;
+      missesRef.current = 0;
+      const spoken = event.results?.[0]?.[0]?.transcript ?? '';
+      if (spoken.trim()) {
+        void sendTurnRef.current(spoken);
+      }
+    };
+
+    rec.onerror = (event) => {
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        micBlockedRef.current = true;
+        setMicAvailable(false);
+        setOrbMode('idle');
+        setStatusText('Microphone blocked. Allow mic access or use buttons and typing.');
+      }
+    };
+
+    rec.onend = () => {
+      if (recognitionRef.current !== rec) return;
+      recognitionRef.current = null;
+      if (gotResult || !callActiveRef.current || micBlockedRef.current || usingWsVoiceRef.current) return;
+      missesRef.current += 1;
+      if (missesRef.current < 3) {
+        startBrowserListening();
+      } else {
+        setOrbMode('idle');
+        setStatusText('Tap the mic to speak, use a button, or type.');
+      }
+    };
+
+    recognitionRef.current = rec;
+    try {
+      rec.start();
+    } catch {
+      setOrbMode('idle');
+      setStatusText('Tap the mic to speak, use a button, or type.');
+    }
+  }, [stopBrowserListening]);
+
+  const speakBrowserTts = useCallback(
+    (text: string, autoListenAfter = true) => {
+      stopBrowserListening();
+      const myToken = ++speakTokenRef.current;
+
+      const finishTurn = () => {
+        if (myToken !== speakTokenRef.current || !callActiveRef.current) return;
+        if (autoListenAfter) {
+          startBrowserListening();
+        } else {
+          setOrbMode('idle');
+        }
+      };
+
+      if (!soundOnRef.current || typeof window === 'undefined' || !window.speechSynthesis) {
+        setOrbMode('speaking');
+        window.setTimeout(finishTurn, 850);
+        return;
+      }
+
+      const synth = window.speechSynthesis;
+      synth.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      const code = LANG_COPY[langRef.current].code;
+      const voices = synth.getVoices();
+      const match =
+        voices.find((v) => v.lang.replace('_', '-').toLowerCase() === code.toLowerCase()) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith(code.slice(0, 2))) ||
+        (langRef.current === 'mr' ? voices.find((v) => v.lang.toLowerCase().startsWith('hi')) : undefined);
+      if (match) utter.voice = match;
+      utter.lang = match?.lang || code;
+
+      let settled = false;
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        finishTurn();
+      };
+
+      utter.onstart = () => setOrbMode('speaking');
+      utter.onend = settle;
+      utter.onerror = settle;
+      synth.speak(utter);
+
+      // Safety fallback in case a browser pauses TTS without firing onend
+      window.setTimeout(settle, Math.max(2500, Math.min(12000, text.length * 95)));
+    },
+    [startBrowserListening, stopBrowserListening],
+  );
+
   const stopCall = useCallback(() => {
+    callActiveRef.current = false;
+    usingWsVoiceRef.current = false;
+    speakTokenRef.current += 1;
+    stopBrowserListening();
     setCallActive(false);
     setOrbMode('idle');
     setStatusText('Call ended.');
@@ -173,7 +328,7 @@ export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated
     if (typeof window !== 'undefined' && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
-  }, []);
+  }, [stopBrowserListening]);
 
   useEffect(() => {
     return () => {
@@ -185,9 +340,11 @@ export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated
     const sid = crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`;
     sessionIdRef.current = sid;
     historyRef.current = [];
+    missesRef.current = 0;
+    micBlockedRef.current = false;
     setTranscript([]);
     setElapsedSec(0);
-    setMicAvailable(true);
+    setMicAvailable(Boolean(getSpeechRecognitionCtor()) || backendAvailable);
     setTicket({
       id: sid,
       name: '',
@@ -197,19 +354,22 @@ export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated
       urgent: false,
       status: 'in_progress',
     });
+    callActiveRef.current = true;
     setCallActive(true);
+    stepRef.current = 'reason';
     setStep('reason');
 
     const greeting = LANG_COPY[lang].greet(clinic.clinicName);
     appendLog('agent', greeting);
 
     if (!backendAvailable) {
-      setMicAvailable(false);
-      setStatusText('Tap a button below or type your answer.');
-      speakBrowserTts(greeting);
+      usingWsVoiceRef.current = false;
+      setStatusText('Aditi is speaking…');
+      speakBrowserTts(greeting, true);
       return;
     }
 
+    usingWsVoiceRef.current = true;
     setStatusText('Connecting to Aditi…');
 
     const wsOrigin = apiBase
@@ -230,6 +390,14 @@ export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated
 
     const audio = new VoiceAudioPipeline();
     audioRef.current = audio;
+
+    const switchToBrowserTwoWayFallback = () => {
+      if (!usingWsVoiceRef.current) return;
+      usingWsVoiceRef.current = false;
+      audio.stopAll();
+      audioRef.current = null;
+      speakBrowserTts(greeting, true);
+    };
 
     ws.onmessage = (evt) => {
       const msg = JSON.parse(evt.data) as {
@@ -280,9 +448,12 @@ export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated
           onTicketUpdated?.(msg.ticket);
         }
       } else if (msg.type === 'error') {
-        setStatusText('Tap a reply below or type your answer.');
-        setOrbMode('idle');
+        switchToBrowserTwoWayFallback();
       }
+    };
+
+    ws.onerror = () => {
+      switchToBrowserTwoWayFallback();
     };
 
     try {
@@ -292,108 +463,124 @@ export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated
         }
       });
     } catch {
-      setMicAvailable(false);
-      setStatusText('Microphone is unavailable. Use the buttons or type below.');
-      speakBrowserTts(greeting);
+      switchToBrowserTwoWayFallback();
     }
   };
 
-  const sendTurn = async (textToSend: string) => {
-    const clean = textToSend.trim();
-    if (!clean || !callActive) return;
-    setTypedInput('');
-    appendLog('user', clean);
-    setStatusText('Aditi is replying…');
-    setOrbMode('speaking');
-
-    if (!backendAvailable) {
-      const data = runStaticClinicTurn({
-        sessionId: sessionIdRef.current,
-        lang,
-        step,
-        userText: clean,
-        clinic,
-        currentTicket: {
-          name: ticket.name,
-          phone: ticket.phone,
-          reason: ticket.reason,
-          slotText: ticket.slot,
-        },
-      });
-      appendLog('agent', data.replyText);
-      speakBrowserTts(data.replyText);
-      setStep(data.step);
-      setTicket({
-        id: data.ticket.id,
-        name: data.ticket.patientName,
-        phone: data.ticket.mobile,
-        reason: data.ticket.reason,
-        slot: data.ticket.preferredSlot,
-        urgent: data.ticket.urgent,
-        status: data.ticket.status,
-      });
-      onTicketUpdated?.(data.ticket);
-      if (data.step === 'done' || data.step === 'handover') {
-        setStatusText(data.urgent ? 'Handed to clinic staff.' : 'Booking request ready.');
-        setOrbMode('idle');
-      } else {
-        setStatusText('Your turn — tap a button or type.');
+  const sendTurn = useCallback(
+    async (textToSend: string) => {
+      const clean = textToSend.trim();
+      if (!clean || !callActiveRef.current) return;
+      stopBrowserListening();
+      speakTokenRef.current += 1;
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
       }
-      return;
-    }
+      if (audioRef.current) {
+        audioRef.current.interruptOutput();
+      }
+      setTypedInput('');
+      appendLog('user', clean);
+      setStatusText('Aditi is replying…');
+      setOrbMode('speaking');
 
-    try {
-      const res = await fetch(`${apiBase}/api/voice/turn`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const curTicket = ticketRef.current;
+      const curStep = stepRef.current;
+
+      if (!backendAvailable) {
+        const data = runStaticClinicTurn({
           sessionId: sessionIdRef.current,
-          lang,
-          step,
+          lang: langRef.current,
+          step: curStep,
           userText: clean,
-          history: historyRef.current,
           clinic,
           currentTicket: {
-            name: ticket.name,
-            phone: ticket.phone,
-            reason: ticket.reason,
-            slotText: ticket.slot,
+            name: curTicket.name,
+            phone: curTicket.phone,
+            reason: curTicket.reason,
+            slotText: curTicket.slot,
           },
-        }),
-      });
-      const data = (await res.json()) as VoiceTurnResult;
-      if (!res.ok) {
-        setOrbMode('idle');
-        setStatusText('Could not reach Aditi just now. Please try again.');
+        });
+        appendLog('agent', data.replyText);
+        stepRef.current = data.step;
+        setStep(data.step);
+        setTicket({
+          id: data.ticket.id,
+          name: data.ticket.patientName,
+          phone: data.ticket.mobile,
+          reason: data.ticket.reason,
+          slot: data.ticket.preferredSlot,
+          urgent: data.ticket.urgent,
+          status: data.ticket.status,
+        });
+        onTicketUpdated?.(data.ticket);
+        const shouldContinueListening = data.step !== 'done' && data.step !== 'handover';
+        if (!shouldContinueListening) {
+          setStatusText(data.urgent ? 'Handed to clinic staff.' : 'Booking request ready.');
+        }
+        speakBrowserTts(data.replyText, shouldContinueListening);
         return;
       }
 
-      appendLog('agent', data.replyText);
-      speakBrowserTts(data.replyText);
-      setStep(data.step);
+      try {
+        const res = await fetch(`${apiBase}/api/voice/turn`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId: sessionIdRef.current,
+            lang: langRef.current,
+            step: curStep,
+            userText: clean,
+            history: historyRef.current,
+            clinic,
+            currentTicket: {
+              name: curTicket.name,
+              phone: curTicket.phone,
+              reason: curTicket.reason,
+              slotText: curTicket.slot,
+            },
+          }),
+        });
+        const data = (await res.json()) as VoiceTurnResult;
+        if (!res.ok) {
+          setOrbMode('idle');
+          setStatusText('Could not reach Aditi just now. Please try again.');
+          return;
+        }
 
-      setTicket({
-        id: data.ticket.id,
-        name: data.ticket.patientName,
-        phone: data.ticket.mobile,
-        reason: data.ticket.reason,
-        slot: data.ticket.preferredSlot,
-        urgent: data.ticket.urgent,
-        status: data.ticket.status,
-      });
-      onTicketUpdated?.(data.ticket);
+        appendLog('agent', data.replyText);
+        stepRef.current = data.step;
+        setStep(data.step);
 
-      if (data.step === 'done' || data.step === 'handover') {
-        setStatusText(data.urgent ? 'Handed to clinic staff.' : 'Booking request ready.');
+        setTicket({
+          id: data.ticket.id,
+          name: data.ticket.patientName,
+          phone: data.ticket.mobile,
+          reason: data.ticket.reason,
+          slot: data.ticket.preferredSlot,
+          urgent: data.ticket.urgent,
+          status: data.ticket.status,
+        });
+        onTicketUpdated?.(data.ticket);
+
+        const shouldContinueListening =
+          !usingWsVoiceRef.current && data.step !== 'done' && data.step !== 'handover';
+        speakBrowserTts(data.replyText, shouldContinueListening);
+
+        if (data.step === 'done' || data.step === 'handover') {
+          setStatusText(data.urgent ? 'Handed to clinic staff.' : 'Booking request ready.');
+        } else {
+          setStatusText('Your turn — speak, tap a button, or type.');
+        }
+      } catch {
         setOrbMode('idle');
-      } else {
-        setStatusText('Your turn — speak, tap a button, or type.');
+        setStatusText('Connection lost. Please try again.');
       }
-    } catch {
-      setOrbMode('idle');
-      setStatusText('Connection lost. Please try again.');
-    }
-  };
+    },
+    [apiBase, appendLog, backendAvailable, clinic, onTicketUpdated, speakBrowserTts, stopBrowserListening],
+  );
+
+  sendTurnRef.current = sendTurn;
 
   const formatTimer = (sec: number) => {
     const m = Math.floor(sec / 60);
@@ -562,10 +749,30 @@ export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated
               ) : (
                 <>
                   {micAvailable && (
-                    <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F5B83D]/15 border border-[#F5B83D]/40 text-[#F5B83D] text-xs font-medium">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        missesRef.current = 0;
+                        micBlockedRef.current = false;
+                        speakTokenRef.current += 1;
+                        if (typeof window !== 'undefined' && window.speechSynthesis) {
+                          window.speechSynthesis.cancel();
+                        }
+                        if (audioRef.current) {
+                          audioRef.current.interruptOutput();
+                        }
+                        if (!usingWsVoiceRef.current) {
+                          startBrowserListening();
+                        } else {
+                          setOrbMode('listening');
+                          setStatusText('Listening… speak now.');
+                        }
+                      }}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F5B83D] hover:bg-[#E5A82E] text-[#3A2600] text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                    >
                       <Mic className="w-4 h-4" />
-                      <span>Microphone on</span>
-                    </div>
+                      <span>Tap to speak</span>
+                    </button>
                   )}
                   <button
                     type="button"
