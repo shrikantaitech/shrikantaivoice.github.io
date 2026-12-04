@@ -92,6 +92,15 @@ export default function App() {
   }, [clinic.clinicName]);
 
   useEffect(() => {
+    const isStaticHost =
+      !apiBase &&
+      typeof window !== 'undefined' &&
+      (window.location.hostname.endsWith('.github.io') || window.location.protocol === 'file:');
+    if (isStaticHost) {
+      setBackendAvailable(false);
+      return;
+    }
+
     let cancelled = false;
     fetch(`${apiBase}/api/health`)
       .then((r) => {
