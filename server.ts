@@ -30,7 +30,13 @@ import {
   parsePreferredSlot,
 } from './server/clinicNlp.ts';
 import { signWebhookPayload } from './server/crypto.ts';
-import { getGeminiClient, getTtsGeminiClient, runFastVoiceTurn, streamNaturalTts } from './server/geminiClient.ts';
+import {
+  getGeminiClient,
+  getTtsGeminiClient,
+  runFastVoiceTurn,
+  streamNaturalTts,
+  transcribeAudioWithGemini,
+} from './server/geminiClient.ts';
 import { isSarvamConfigured, streamSarvamTts, transcribeSarvamStt } from './server/sarvamClient.ts';
 import {
   appendTelemetryLog,
@@ -434,7 +440,7 @@ app.post('/api/voice/turn', async (req, res) => {
       language: finalLang,
       latencyMs: aiResult.latencyMs,
       ttfbMs: aiResult.ttfbMs,
-      message: `Gemini 4 Hydrogen (${finalLang}) responded · TTFB ${aiResult.ttfbMs}ms · Total ${aiResult.latencyMs}ms`,
+      message: `Gemini 2.5 Flash (${finalLang}) responded · TTFB ${aiResult.ttfbMs}ms · Total ${aiResult.latencyMs}ms`,
     });
     broadcastTicketUpdate(ticket);
     broadcastTelemetry('log:new', turnLog);
@@ -453,7 +459,7 @@ app.post('/api/voice/turn', async (req, res) => {
       },
       latencyMs: aiResult.latencyMs,
       ttfbMs: aiResult.ttfbMs,
-      engine: 'gemini-4-hydrogen',
+      engine: 'gemini-2.5-flash',
       ticket,
     });
   } catch (err) {
@@ -524,21 +530,26 @@ app.post('/api/voice/tts', async (req, res) => {
 });
 
 app.post('/api/voice/stt', express.json({ limit: '3mb' }), async (req, res) => {
-  if (!isSarvamConfigured()) {
-    res.status(503).json({ error: 'sarvam_unconfigured', message: 'SARVAM_API_KEY is not configured.' });
-    return;
-  }
   const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64 : '';
   if (!audioBase64 || audioBase64.length > 2_800_000) {
     res.status(400).json({ error: 'invalid_audio', message: 'Provide valid WAV audio under 2.5MB.' });
     return;
   }
   try {
-    const result = await transcribeSarvamStt(audioBase64);
-    res.json(result);
+    if (isSarvamConfigured()) {
+      try {
+        const result = await transcribeSarvamStt(audioBase64);
+        res.json(result);
+        return;
+      } catch {
+        // Fall through cleanly to Gemini 2.5 Flash audio transcription
+      }
+    }
+    const geminiResult = await transcribeAudioWithGemini(audioBase64);
+    res.json(geminiResult);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Sarvam STT error';
-    res.status(502).json({ error: 'sarvam_stt_error', message: msg });
+    const msg = err instanceof Error ? err.message : 'Speech transcription error';
+    res.status(502).json({ error: 'stt_error', message: msg });
   }
 });
 

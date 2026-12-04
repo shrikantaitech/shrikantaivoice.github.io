@@ -223,13 +223,13 @@ export class VoiceAudioPipeline {
     this.processor.connect(this.muteSink);
     this.muteSink.connect(this.inputCtx.destination);
 
-    this.noiseFloorRms = 0.009;
+    this.noiseFloorRms = 0.004;
     this.hangoverFrames = 0;
     this.echoConfirmCount = 0;
     this.backgroundNoisy = false;
 
     const actualRate = this.inputCtx.sampleRate;
-    const silentFrame = new Float32Array(1024);
+    const dampedFrame = new Float32Array(1024);
 
     this.processor.onaudioprocess = (event) => {
       const channel = event.inputBuffer.getChannelData(0);
@@ -240,19 +240,19 @@ export class VoiceAudioPipeline {
       const rms = computeRms(pcm16k);
 
       // Adaptive noise-floor tracker: only learns when speaker is idle and RMS is below speech threshold
-      const echoActive = this.activeSources.length > 0 || performance.now() - this.playbackEndedAt < 260;
-      const speechThreshold = Math.max(0.015, this.noiseFloorRms * 2.15);
+      const echoActive = this.activeSources.length > 0 || performance.now() - this.playbackEndedAt < 280;
+      const speechThreshold = Math.max(0.0045, this.noiseFloorRms * 1.75);
       if (!echoActive && rms < speechThreshold) {
         this.noiseFloorRms = this.noiseFloorRms * 0.94 + rms * 0.06;
-        this.noiseFloorRms = Math.max(0.004, Math.min(0.075, this.noiseFloorRms));
+        this.noiseFloorRms = Math.max(0.0015, Math.min(0.055, this.noiseFloorRms));
       }
-      this.backgroundNoisy = this.noiseFloorRms > 0.022;
+      this.backgroundNoisy = this.noiseFloorRms > 0.014;
 
       // Require stronger signal + 2 consecutive frames during playback so speaker output never cuts itself off
-      const effectiveThreshold = echoActive ? Math.max(0.06, speechThreshold * 2.8) : speechThreshold;
+      const effectiveThreshold = echoActive ? Math.max(0.055, speechThreshold * 3.0) : speechThreshold;
       if (rms >= effectiveThreshold) {
         if (!echoActive || ++this.echoConfirmCount >= 2) {
-          this.hangoverFrames = 7; // Keep ~450ms tail open so soft word endings never clip
+          this.hangoverFrames = 12; // ~770ms tail so soft syllables never clip
         }
       } else {
         this.echoConfirmCount = 0;
@@ -261,8 +261,19 @@ export class VoiceAudioPipeline {
         }
       }
 
-      // Gate out steady ambient background noise and speaker echo leak
-      const payload = this.hangoverFrames > 0 ? pcm16k : silentFrame;
+      let payload: Float32Array;
+      if (this.hangoverFrames > 0) {
+        payload = pcm16k;
+      } else if (echoActive) {
+        dampedFrame.fill(0);
+        payload = dampedFrame;
+      } else {
+        // Soft -15dB attenuation preserves quiet speech detection while suppressing steady background noise
+        for (let i = 0; i < pcm16k.length && i < dampedFrame.length; i += 1) {
+          dampedFrame[i] = pcm16k[i] * 0.18;
+        }
+        payload = dampedFrame;
+      }
       const b64 = float32ToBase64Pcm16(payload);
       onPcmChunk(b64);
     };
@@ -278,8 +289,8 @@ export class VoiceAudioPipeline {
     }
     const rms = Math.sqrt(sumSq / this.timeBuf.length);
     // Subtract ambient noise floor so background chatter doesn't animate falsely
-    const speechAboveNoise = Math.max(0, rms - this.noiseFloorRms * 1.15);
-    return Math.min(1, speechAboveNoise * 5.2);
+    const speechAboveNoise = Math.max(0, rms - this.noiseFloorRms * 1.1);
+    return Math.min(1, speechAboveNoise * 8.5);
   }
 
   fillFrequencyBins(target: Uint8Array): boolean {
@@ -673,14 +684,13 @@ export class MicUtteranceCapturer {
       this.processor.connect(this.muteSink);
       this.muteSink.connect(this.ctx.destination);
 
-      this.noiseFloor = 0.009;
+      this.noiseFloor = 0.004;
       this.backgroundNoisy = false;
 
       const actualRate = this.ctx.sampleRate;
       const preRoll: Float32Array[] = [];
       let recording: Float32Array[] = [];
       let speaking = false;
-      let speechFrames = 0;
       let silenceFrames = 0;
       let emitted = false;
 
@@ -691,38 +701,40 @@ export class MicUtteranceCapturer {
         const pcm16k = actualRate === 16000 ? new Float32Array(raw) : downsampleFloat32(raw, actualRate, 16000);
         const rms = computeRms(pcm16k);
 
-        const gate = Math.max(0.015, this.noiseFloor * 2.15);
+        const gate = Math.max(0.0045, this.noiseFloor * 1.75);
         if (!speaking && rms < gate) {
           this.noiseFloor = this.noiseFloor * 0.94 + rms * 0.06;
-          this.noiseFloor = Math.max(0.004, Math.min(0.075, this.noiseFloor));
+          this.noiseFloor = Math.max(0.0015, Math.min(0.055, this.noiseFloor));
         }
-        this.backgroundNoisy = this.noiseFloor > 0.022;
+        this.backgroundNoisy = this.noiseFloor > 0.014;
 
         if (!speaking) {
           preRoll.push(pcm16k);
-          if (preRoll.length > 4) preRoll.shift();
+          if (preRoll.length > 5) preRoll.shift();
 
           if (rms >= gate) {
-            speechFrames += 1;
-            if (speechFrames >= 2) {
-              speaking = true;
-              silenceFrames = 0;
-              recording = [...preRoll];
-              callbacks.onSpeechStart?.();
-            }
-          } else {
-            speechFrames = 0;
+            speaking = true;
+            silenceFrames = 0;
+            recording = [...preRoll];
+            callbacks.onSpeechStart?.();
           }
         } else {
           recording.push(pcm16k);
-          if (rms >= gate * 0.85) {
+          if (rms >= gate * 0.78) {
             silenceFrames = 0;
           } else {
             silenceFrames += 1;
           }
 
-          // ~700ms pause (11 frames @ 64ms) or ~11s max single turn
-          if (silenceFrames >= 11 || recording.length >= 170) {
+          // ~900ms pause (14 frames @ 64ms) or ~11s max turn
+          if (silenceFrames >= 14 || recording.length >= 170) {
+            // Ignore brief mic clicks (< 450ms) and continue listening smoothly
+            if (recording.length < 7) {
+              speaking = false;
+              silenceFrames = 0;
+              recording = [];
+              return;
+            }
             emitted = true;
             const wavB64 = encodeFloat32ChunksToWavBase64(recording, 16000);
             callbacks.onUtteranceWav(wavB64);
@@ -746,8 +758,8 @@ export class MicUtteranceCapturer {
       sumSq += v * v;
     }
     const rms = Math.sqrt(sumSq / this.timeBuf.length);
-    const aboveFloor = Math.max(0, rms - this.noiseFloor * 1.15);
-    return Math.min(1, aboveFloor * 5.2);
+    const aboveFloor = Math.max(0, rms - this.noiseFloor * 1.1);
+    return Math.min(1, aboveFloor * 8.5);
   }
 
   fillFrequencyBins(target: Uint8Array): boolean {

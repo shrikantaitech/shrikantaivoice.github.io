@@ -15,7 +15,7 @@ import type {
   ReceptionistStep,
   VoiceTurnResult,
 } from '../shared/types.ts';
-import { MicLevelMonitor, MicUtteranceCapturer, VoiceAudioPipeline } from '../utils/audioEngine.ts';
+import { MicUtteranceCapturer, VoiceAudioPipeline } from '../utils/audioEngine.ts';
 import { runStaticClinicTurn } from '../utils/staticDemoEngine.ts';
 import { LiquidOrb } from './LiquidOrb.tsx';
 import { MicWaveform } from './MicWaveform.tsx';
@@ -145,9 +145,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   const audioRef = useRef<VoiceAudioPipeline | null>(null);
   const ttsAbortRef = useRef<AbortController | null>(null);
   const sttAbortRef = useRef<AbortController | null>(null);
-  const micMonitorRef = useRef<MicLevelMonitor | null>(null);
   const capturerRef = useRef<MicUtteranceCapturer | null>(null);
-  const useSarvamSttRef = useRef<boolean>(sarvamEnabled);
+  const useServerSttRef = useRef<boolean>(backendAvailable);
   const micLevelRef = useRef<number>(0);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const listenRetryTimerRef = useRef<number | null>(null);
@@ -233,7 +232,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       const noisy = Boolean(
         usingWsVoiceRef.current
           ? audioRef.current?.isBackgroundNoisy()
-          : capturerRef.current?.isBackgroundNoisy() || micMonitorRef.current?.isBackgroundNoisy(),
+          : capturerRef.current?.isBackgroundNoisy(),
       );
       setBgNoisy((prev) => (prev === noisy ? prev : noisy));
     }, 650);
@@ -294,40 +293,11 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     }
   }, []);
 
-  const startBrowserMicMonitor = useCallback(() => {
-    if (!callActiveRef.current || usingWsVoiceRef.current || isSpeakingRef.current || micBlockedRef.current) {
-      return;
-    }
-    if (micMonitorRef.current) {
-      return;
-    }
-    const monitor = new MicLevelMonitor();
-    micMonitorRef.current = monitor;
-    void monitor.start().then((ok) => {
-      if (
-        !ok ||
-        !callActiveRef.current ||
-        micMonitorRef.current !== monitor ||
-        usingWsVoiceRef.current ||
-        isSpeakingRef.current
-      ) {
-        monitor.stop();
-        if (micMonitorRef.current === monitor) {
-          micMonitorRef.current = null;
-        }
-      }
-    });
-  }, []);
-
   const stopBrowserMicMonitor = useCallback((): boolean => {
-    const hadMonitor = Boolean(micMonitorRef.current || capturerRef.current);
+    const hadMonitor = Boolean(capturerRef.current);
     if (capturerRef.current) {
       capturerRef.current.stop();
       capturerRef.current = null;
-    }
-    if (micMonitorRef.current) {
-      micMonitorRef.current.stop();
-      micMonitorRef.current = null;
     }
     micLevelRef.current = 0;
     return hadMonitor;
@@ -343,8 +313,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       return;
     }
 
-    // Prefer Sarvam Saaras v4 auto-language STT when SARVAM_API_KEY is configured
-    if (sarvamEnabledRef.current && backendAvailable && useSarvamSttRef.current) {
+    // Prefer continuous server STT (Sarvam Saaras v4 or Gemini 2.5 Flash) when backend is connected — avoids Web Speech mic collisions and silence timeouts
+    if (backendAvailable && useServerSttRef.current) {
       stopBrowserListening();
       stopBrowserMicMonitor();
       const capturer = new MicUtteranceCapturer();
@@ -375,7 +345,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                   signal: sttCtrl.signal,
                 });
                 if (!res.ok) {
-                  throw new Error(`Sarvam STT ${res.status}`);
+                  throw new Error(`Server STT ${res.status}`);
                 }
                 const data = (await res.json()) as {
                   transcript?: string;
@@ -394,8 +364,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                 }
               } catch (err) {
                 if (err instanceof DOMException && err.name === 'AbortError') return;
-                // Fall back seamlessly to Web Speech API if Sarvam STT encounters an error
-                useSarvamSttRef.current = false;
+                // Fall back to Web Speech API only if server STT fails
+                useServerSttRef.current = false;
                 if (callActiveRef.current && !isSpeakingRef.current) {
                   startBrowserListening();
                 }
@@ -414,7 +384,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
             setStatusText('Listening… speak anytime.');
           } else {
             capturerRef.current = null;
-            useSarvamSttRef.current = false;
+            useServerSttRef.current = false;
             startBrowserListening();
           }
         });
@@ -428,11 +398,12 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       return;
     }
 
+    // Do NOT open MicLevelMonitor alongside SpeechRecognition: dual mic streams collide on mobile/Chrome and abort listening
     stopBrowserListening();
-    startBrowserMicMonitor();
+    stopBrowserMicMonitor();
     const rec = new SR();
     let gotResult = false;
-    let transientDelayMs = 80;
+    let transientDelayMs = 120;
     rec.lang = LANG_COPY[langRef.current].code;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
@@ -466,16 +437,14 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     rec.onerror = (event) => {
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
         micBlockedRef.current = true;
-        stopBrowserMicMonitor();
         setOrbMode('idle');
         setStatusText('Microphone blocked. Allow mic access or use buttons and typing.');
       } else if (event.error === 'audio-capture') {
-        micBlockedRef.current = true;
-        stopBrowserMicMonitor();
-        setOrbMode('idle');
-        setStatusText('No microphone detected. Use buttons or type your answer.');
+        transientDelayMs = 450;
       } else if (event.error === 'network') {
         transientDelayMs = 650;
+      } else if (event.error === 'no-speech' || event.error === 'aborted') {
+        transientDelayMs = 150;
       }
     };
 
@@ -505,9 +474,9 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       listenRetryTimerRef.current = window.setTimeout(() => {
         listenRetryTimerRef.current = null;
         startBrowserListening();
-      }, 250);
+      }, 280);
     }
-  }, [apiBase, backendAvailable, startBrowserMicMonitor, stopBrowserListening, stopBrowserMicMonitor]);
+  }, [apiBase, backendAvailable, stopBrowserListening, stopBrowserMicMonitor]);
 
   const pickBestVoice = (voices: SpeechSynthesisVoice[], langCode: LanguageCode): SpeechSynthesisVoice | undefined => {
     const bcp = LANG_COPY[langCode].code.toLowerCase();
@@ -723,12 +692,6 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         hasBins: capturerRef.current.fillFrequencyBins(binsOut),
       };
     }
-    if (micMonitorRef.current) {
-      return {
-        level: micMonitorRef.current.getInputLevel(),
-        hasBins: micMonitorRef.current.fillFrequencyBins(binsOut),
-      };
-    }
     return { level: 0, hasBins: false };
   }, []);
 
@@ -758,10 +721,6 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       audioRef.current.stopAll();
       audioRef.current = null;
     }
-    if (micMonitorRef.current) {
-      micMonitorRef.current.stop();
-      micMonitorRef.current = null;
-    }
     if (typeof window !== 'undefined' && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
@@ -779,7 +738,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     historyRef.current = [];
     isSpeakingRef.current = false;
     micBlockedRef.current = false;
-    useSarvamSttRef.current = sarvamEnabled;
+    useServerSttRef.current = backendAvailable;
     langRef.current = 'en';
     setLang('en');
     langConfirmedRef.current = false;
@@ -847,6 +806,11 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       usingWsVoiceRef.current = false;
       audio.stopAll();
       audioRef.current = null;
+      if (historyRef.current.length > 0) {
+        // Keep active call state intact and seamlessly hand mic over to continuous server STT
+        startBrowserListening();
+        return;
+      }
       const fallbackPrompt = langConfirmedRef.current
         ? LANG_COPY[langRef.current].greet(clinic.clinicName)
         : introGreeting;

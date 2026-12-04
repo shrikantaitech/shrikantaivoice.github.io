@@ -1,7 +1,6 @@
 import {
   GoogleGenAI,
   Modality,
-  ThinkingLevel,
   Type,
   type FunctionDeclaration,
   type LiveServerMessage,
@@ -169,11 +168,11 @@ export async function runFastVoiceTurn(params: {
   ].join('\n');
 
   const responseStream = await ai.models.generateContentStream({
-    model: 'gemini-3.1-flash-lite',
+    model: 'gemini-2.5-flash',
     contents: contextSummary,
     config: {
       systemInstruction: buildReceptionistInstruction(params.clinic, params.lang),
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      thinkingConfig: { thinkingBudget: 0 },
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -245,6 +244,56 @@ export async function runFastVoiceTurn(params: {
     },
     ttfbMs,
     latencyMs,
+  };
+}
+
+export async function transcribeAudioWithGemini(audioBase64Wav: string): Promise<{
+  transcript: string;
+  language: LanguageCode | null;
+}> {
+  const ai = getGeminiClient();
+  const cleanB64 = audioBase64Wav.replace(/^data:audio\/[^;]+;base64,/, '').trim();
+  const response = await ai.models.generateContent({
+    model: 'gemini-2.5-flash',
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            inlineData: {
+              mimeType: 'audio/wav',
+              data: cleanB64,
+            },
+          },
+          {
+            text: 'Listen to this patient voice clip and return JSON with exact spoken transcript (in English, Devanagari Hindi, or Devanagari Marathi as spoken; empty string if only silence/background noise) and detected language ("en", "hi", or "mr").',
+          },
+        ],
+      },
+    ],
+    config: {
+      thinkingConfig: { thinkingBudget: 0 },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          transcript: { type: Type.STRING, description: 'Exact transcript, empty if silence or noise only.' },
+          language: { type: Type.STRING, description: 'en, hi, or mr' },
+        },
+        required: ['transcript', 'language'],
+      },
+    },
+  });
+
+  const raw = (response.text || '{}').trim();
+  const parsed = JSON.parse(raw) as { transcript?: string; language?: string };
+  const lang: LanguageCode | null =
+    parsed.language === 'hi' || parsed.language === 'mr' || parsed.language === 'en'
+      ? parsed.language
+      : null;
+  return {
+    transcript: (parsed.transcript || '').trim(),
+    language: lang,
   };
 }
 
