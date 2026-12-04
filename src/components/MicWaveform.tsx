@@ -88,10 +88,10 @@ export function MicWaveform({ mode, callActive, micLevelRef, sampleMic }: MicWav
 
   const barTone =
     !callActive || mode === 'idle'
-      ? 'bg-[#7F93A8]'
+      ? 'bg-[#C7C7CC]'
       : mode === 'listening'
-        ? 'bg-[#F5B83D]'
-        : 'bg-[#3CC9B8]';
+        ? 'bg-[#FF9F0A]'
+        : 'bg-[#0071E3]';
 
   return (
     <div
@@ -105,7 +105,7 @@ export function MicWaveform({ mode, callActive, micLevelRef, sampleMic }: MicWav
             barRefs.current[i] = node;
           }}
           className={`w-[3px] h-7 rounded-full origin-center transition-colors duration-200 will-change-transform ${barTone}`}
-          style={{ transform: 'scaleY(0.14)', opacity: 0.24 }}
+          style={{ transform: 'scaleY(0.14)', opacity: 0.35 }}
         />
       ))}
     </div>

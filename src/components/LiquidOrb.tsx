@@ -44,41 +44,86 @@ export function LiquidOrb({ mode, size = 210, micLevelRef }: LiquidOrbProps) {
 
       const c = size / 2;
       const R = size / 2 - 14;
-      const hue =
+      const palette =
         m === 'listening'
-          ? ['255,215,119', '217,150,42', '122,78,15']
-          : ['60,201,184', '18,119,111', '10,70,71'];
+          ? {
+              inner: '255, 224, 130',
+              mid: '255, 159, 10',
+              outer: '255, 107, 74',
+              ring: '255, 149, 0',
+            }
+          : m === 'speaking'
+            ? {
+                inner: '165, 226, 255',
+                mid: '0, 113, 227',
+                outer: '88, 86, 214',
+                ring: '0, 113, 227',
+              }
+            : {
+                inner: '214, 236, 255',
+                mid: '90, 178, 255',
+                outer: '0, 113, 227',
+                ring: '0, 113, 227',
+              };
 
       ctx.clearRect(0, 0, size, size);
-      const grad = ctx.createRadialGradient(c - R * 0.25, c - R * 0.3, R * 0.1, c, c, R * 0.72);
-      grad.addColorStop(0, `rgb(${hue[0]})`);
-      grad.addColorStop(0.6, `rgb(${hue[1]})`);
-      grad.addColorStop(1, `rgb(${hue[2]})`);
 
-      const coreScale = m === 'listening' ? 0.6 + micLevel * 0.055 : 0.6;
+      // Soft ambient backdrop halo
+      const haloGrad = ctx.createRadialGradient(c, c, R * 0.2, c, c, R * 0.95);
+      haloGrad.addColorStop(0, `rgba(${palette.mid}, ${m === 'idle' ? 0.14 : 0.24})`);
+      haloGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.beginPath();
+      ctx.arc(c, c, R * 0.95, 0, Math.PI * 2);
+      ctx.fillStyle = haloGrad;
+      ctx.fill();
+
+      // Core Siri-style luminous sphere
+      const grad = ctx.createRadialGradient(c - R * 0.24, c - R * 0.28, R * 0.08, c, c, R * 0.66);
+      grad.addColorStop(0, `rgb(${palette.inner})`);
+      grad.addColorStop(0.55, `rgb(${palette.mid})`);
+      grad.addColorStop(1, `rgb(${palette.outer})`);
+
+      const coreScale = m === 'listening' ? 0.56 + micLevel * 0.055 : 0.56;
       ctx.beginPath();
       ctx.arc(c, c, R * coreScale, 0, Math.PI * 2);
       ctx.fillStyle = grad;
-      ctx.shadowColor = `rgba(${hue[0]},0.5)`;
-      ctx.shadowBlur = 24 * (0.4 + amp);
+      ctx.shadowColor = `rgba(${palette.ring}, ${m === 'idle' ? 0.22 : 0.36})`;
+      ctx.shadowBlur = 22 * (0.45 + amp);
       ctx.fill();
       ctx.shadowBlur = 0;
 
+      // Subtle top glass specular highlight
+      const specGrad = ctx.createRadialGradient(
+        c - R * 0.18,
+        c - R * 0.26,
+        R * 0.02,
+        c - R * 0.18,
+        c - R * 0.22,
+        R * 0.36,
+      );
+      specGrad.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
+      specGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.beginPath();
+      ctx.arc(c, c, R * coreScale, 0, Math.PI * 2);
+      ctx.fillStyle = specGrad;
+      ctx.fill();
+
+      // Concentric organic sound ripples
       for (let k = 0; k < 3; k += 1) {
         ctx.beginPath();
         for (let a = 0; a <= Math.PI * 2 + 0.05; a += 0.05) {
           const r =
-            R * (0.7 + 0.07 * k) +
-            amp * R * (0.15 - 0.03 * k) * Math.sin(a * (3 + k) + t * (1.5 + 0.6 * k)) +
-            amp * R * 0.06 * Math.sin(a * (5 + 2 * k) - t * 2.2);
+            R * (0.68 + 0.075 * k) +
+            amp * R * (0.14 - 0.03 * k) * Math.sin(a * (3 + k) + t * (1.5 + 0.6 * k)) +
+            amp * R * 0.055 * Math.sin(a * (5 + 2 * k) - t * 2.2);
           const x = c + Math.cos(a) * r;
           const y = c + Math.sin(a) * r;
           if (a === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
         ctx.closePath();
-        ctx.strokeStyle = `rgba(${hue[0]},${0.52 - 0.14 * k})`;
-        ctx.lineWidth = 2 - 0.4 * k;
+        ctx.strokeStyle = `rgba(${palette.ring}, ${0.38 - 0.1 * k})`;
+        ctx.lineWidth = 1.8 - 0.35 * k;
         ctx.stroke();
       }
     };

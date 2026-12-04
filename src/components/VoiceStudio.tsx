@@ -703,68 +703,70 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
             : [];
 
   return (
-    <div className="space-y-8">
-      {/* Clean Clinic-Focused Hero */}
-      <div className="border-b border-white/10 pb-6">
-        <p className="text-sm text-[#3CC9B8] font-medium mb-2">
+    <div className="space-y-10">
+      {/* Apple-Style Minimal Hero */}
+      <div className="pb-2">
+        <p className="text-sm font-medium text-[#0071E3] mb-2">
           {clinic.clinicName} · {clinic.address} · {clinic.consultFee} consultation
         </p>
-        <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white [text-wrap:balance] leading-[1.08] max-w-3xl">
+        <h1 className="text-3xl sm:text-5xl font-semibold tracking-[-0.03em] text-[#1D1D1F] [text-wrap:balance] leading-[1.06] max-w-3xl">
           Meet Aditi, the receptionist who never misses a patient.
         </h1>
-        <p className="text-[#9FB1C4] mt-3 text-base sm:text-lg max-w-2xl">
+        <p className="text-[#6E6E73] mt-3 text-base sm:text-xl font-normal leading-relaxed max-w-2xl">
           She answers in Marathi, Hindi, or English, takes the appointment booking, and hands your front desk a ready ticket.
         </p>
-        <div className="flex flex-wrap gap-x-6 gap-y-2 mt-4 text-sm text-[#EAF0F6]">
+        <div className="flex flex-wrap gap-x-5 gap-y-2 mt-4 text-sm text-[#6E6E73]">
           <span>Marathi, Hindi & English</span>
-          <span className="text-[#7F93A8]" aria-hidden="true">·</span>
+          <span className="text-[#AEAEB2]" aria-hidden="true">·</span>
           <span>Severe pain goes straight to staff</span>
-          <span className="text-[#7F93A8]" aria-hidden="true">·</span>
+          <span className="text-[#AEAEB2]" aria-hidden="true">·</span>
           <span>No medical advice, ever</span>
         </div>
       </div>
 
-      {/* Main 2-column Voice Device + Paper Front Desk Ticket */}
+      {/* Main 2-column Voice Device + Front Desk Ticket */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left: Voice Receptionist */}
+        {/* Left: Siri / FaceTime Inspired Voice Console */}
         <section
           aria-label="Talk to Aditi"
-          className="lg:col-span-7 rounded-2xl bg-[#101C2E] border border-white/10 p-6 flex flex-col justify-between"
+          className="lg:col-span-7 rounded-[28px] bg-white border border-black/[0.06] shadow-[0_12px_36px_rgba(0,0,0,0.04)] p-6 sm:p-8 flex flex-col justify-between"
         >
           <div>
             {/* Device top bar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/10">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-black/[0.06]">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-full bg-[#22A699] text-[#04201D] font-display font-bold grid place-items-center shrink-0">
+                <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#0071E3] to-[#5856D6] text-white font-display font-semibold grid place-items-center shrink-0 shadow-[0_2px_8px_rgba(0,113,227,0.28)]">
                   A
                 </div>
                 <div>
-                  <div className="font-semibold text-white leading-tight">Aditi</div>
-                  <div className="text-xs text-[#9FB1C4]">{clinic.clinicName} · AI receptionist</div>
+                  <div className="font-semibold text-[#1D1D1F] leading-tight tracking-[-0.01em]">Aditi</div>
+                  <div className="text-xs text-[#6E6E73]">{clinic.clinicName} · AI receptionist</div>
                 </div>
               </div>
 
               <div className="flex items-center gap-3">
-                <div className="flex items-center gap-2 text-xs font-mono text-[#EAF0F6] tabular-nums">
+                <div className="flex items-center gap-2 text-xs font-mono text-[#1D1D1F] tabular-nums">
                   {callActive && (
-                    <span className="w-2 h-2 rounded-full bg-[#E5566B] animate-pulse" aria-hidden="true" />
+                    <span className="w-2 h-2 rounded-full bg-[#FF3B30] animate-pulse" aria-hidden="true" />
                   )}
-                  <span>{callActive ? formatTimer(elapsedSec) : 'Ready'}</span>
+                  <span className={callActive ? 'font-medium text-[#1D1D1F]' : 'text-[#6E6E73]'}>
+                    {callActive ? formatTimer(elapsedSec) : 'Ready'}
+                  </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setSoundOn((v) => !v)}
                   aria-label={soundOn ? 'Turn sound off' : 'Turn sound on'}
-                  className="p-2 rounded-lg border border-white/10 text-[#9FB1C4] hover:text-white hover:bg-white/5 transition-colors"
+                  className="p-2 rounded-full bg-[#F5F5F7] text-[#1D1D1F] hover:bg-[#E8E8ED] transition-colors cursor-pointer"
                 >
-                  {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                  {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-[#86868B]" />}
                 </button>
               </div>
             </div>
 
-            {/* Language Selector */}
-            <div className="flex justify-center mt-4">
-              <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#09111E] border border-white/10" role="group" aria-label="Language">
+            {/* Apple Segmented Language Control */}
+            <div className="flex justify-center mt-5">
+              <div className="inline-flex items-center gap-1 p-1 rounded-full bg-[#F5F5F7] border border-black/[0.04]" role="group" aria-label="Language">
                 {(['en', 'hi', 'mr'] as LanguageCode[]).map((code) => (
                   <button
                     key={code}
@@ -772,10 +774,10 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                     disabled={callActive}
                     onClick={() => setLang(code)}
                     aria-pressed={lang === code}
-                    className={`px-4 py-1.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    className={`px-4 py-1.5 text-[13px] font-medium rounded-full transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                       lang === code
-                        ? 'bg-white text-[#0E1B2C]'
-                        : 'text-[#9FB1C4] hover:text-white disabled:opacity-50'
+                        ? 'bg-white text-[#1D1D1F] shadow-[0_1px_4px_rgba(0,0,0,0.08)]'
+                        : 'text-[#6E6E73] hover:text-[#1D1D1F] disabled:opacity-50'
                     }`}
                   >
                     {LANG_COPY[code].label}
@@ -785,7 +787,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
             </div>
 
             {/* Liquid Orb + Real-Time Mic Waveform + Status */}
-            <div className="py-4">
+            <div className="py-5">
               <LiquidOrb mode={orbMode} size={196} micLevelRef={micLevelRef} />
               <MicWaveform
                 mode={orbMode}
@@ -793,7 +795,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                 micLevelRef={micLevelRef}
                 sampleMic={sampleMic}
               />
-              <p className="text-center text-sm text-[#9FB1C4] mt-2" aria-live="polite">
+              <p className="text-center text-sm text-[#6E6E73] mt-2.5" aria-live="polite">
                 {statusText}
               </p>
             </div>
@@ -802,13 +804,19 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
             <div className="min-h-[84px] text-center px-3" aria-live="polite">
               {caption ? (
                 <>
-                  <div className="text-xs font-semibold text-[#F5B83D]">
+                  <div
+                    className={`text-xs font-semibold ${
+                      caption.who === 'agent' ? 'text-[#0071E3]' : 'text-[#D97706]'
+                    }`}
+                  >
                     {caption.who === 'agent' ? 'Aditi' : 'You'}
                   </div>
-                  <p className="text-lg text-white mt-1 leading-relaxed">{caption.text}</p>
+                  <p className="text-lg sm:text-[19px] font-medium text-[#1D1D1F] mt-1 leading-relaxed">
+                    {caption.text}
+                  </p>
                 </>
               ) : (
-                <p className="text-sm text-[#7F93A8] mt-4">
+                <p className="text-sm text-[#86868B] mt-4">
                   Press Start call and speak like a patient would. Captions appear here.
                 </p>
               )}
@@ -822,7 +830,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                     key={label}
                     type="button"
                     onClick={() => void sendTurn(label)}
-                    className="px-3.5 py-2 text-xs sm:text-sm rounded-lg border border-[#3CC9B8]/40 bg-[#22A699]/10 text-[#EAF0F6] hover:bg-[#22A699]/25 transition-colors whitespace-nowrap shrink-0"
+                    className="px-4 py-2 text-xs sm:text-sm font-medium rounded-full bg-[#0071E3]/[0.08] text-[#0071E3] hover:bg-[#0071E3]/[0.15] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {label}
                   </button>
@@ -832,13 +840,13 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
           </div>
 
           {/* Dial & Text Input Footer */}
-          <div className="mt-6 pt-4 border-t border-white/10 space-y-4">
-            <div className="flex justify-center items-center gap-5">
+          <div className="mt-6 pt-5 border-t border-black/[0.06] space-y-4">
+            <div className="flex justify-center items-center gap-4">
               {!callActive ? (
                 <button
                   type="button"
                   onClick={() => void startCall()}
-                  className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-xl bg-[#2EBE7A] hover:bg-[#25A76A] text-[#04201D] font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-full bg-[#34C759] hover:bg-[#2DB84E] text-white font-semibold text-sm shadow-[0_6px_18px_rgba(52,199,89,0.28)] transition-all whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Phone className="w-4 h-4" />
                   <span>{transcript.length > 0 ? 'Call again' : 'Start call'}</span>
@@ -847,7 +855,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                 <button
                   type="button"
                   onClick={stopCall}
-                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#E5566B] hover:bg-[#D14257] text-white font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-2 px-7 py-3 rounded-full bg-[#FF3B30] hover:bg-[#E6352B] text-white font-semibold text-sm shadow-[0_6px_18px_rgba(255,59,48,0.24)] transition-all whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <PhoneOff className="w-4 h-4" />
                   <span>End call</span>
@@ -869,11 +877,11 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                   onChange={(e) => setTypedInput(e.target.value)}
                   placeholder="Or type your answer in English, हिंदी, or मराठी…"
                   aria-label="Type your answer"
-                  className="flex-1 min-w-0 rounded-xl bg-white/5 border border-white/10 px-4 py-2.5 text-sm text-white placeholder-[#7F93A8] focus:outline-none focus:border-[#22A699]"
+                  className="flex-1 min-w-0 rounded-full bg-[#F5F5F7] border border-black/[0.06] px-5 py-2.5 text-sm text-[#1D1D1F] placeholder-[#86868B] focus:outline-none focus:bg-white focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15"
                 />
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white text-[#0E1B2C] font-semibold text-sm hover:bg-[#EAF0F6] transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white font-medium text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Send className="w-4 h-4" />
                   <span>Send</span>
@@ -881,19 +889,19 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
               </form>
             )}
 
-            <p className="text-center text-xs text-[#7F93A8]">
+            <p className="text-center text-xs text-[#86868B]">
               By starting a call you agree that the clinic receives your name, mobile number, and reason for visit.
             </p>
 
             {transcript.length > 0 && (
-              <details className="text-xs text-[#9FB1C4]">
-                <summary className="cursor-pointer hover:text-white select-none">
+              <details className="text-xs text-[#6E6E73]">
+                <summary className="cursor-pointer hover:text-[#1D1D1F] font-medium select-none">
                   Full transcript ({transcript.length})
                 </summary>
-                <div className="mt-2 max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                <div className="mt-2.5 max-h-36 overflow-y-auto space-y-1.5 pr-1">
                   {transcript.map((item) => (
                     <div key={item.id}>
-                      <span className="font-semibold text-white">
+                      <span className="font-semibold text-[#1D1D1F]">
                         {item.who === 'agent' ? 'Aditi: ' : 'You: '}
                       </span>
                       <span>{item.text}</span>
@@ -905,26 +913,26 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
           </div>
         </section>
 
-        {/* Right: High-Contrast Front Desk Ticket */}
+        {/* Right: Apple Health / Wallet Inspired Front Desk Ticket */}
         <aside
           aria-label="Front desk ticket"
-          className="lg:col-span-5 rounded-2xl bg-[#F7F9FB] text-[#0E1B2C] p-6 flex flex-col justify-between border border-[#D6DFE8]"
+          className="lg:col-span-5 rounded-[28px] bg-[#FBFBFD] text-[#1D1D1F] p-6 sm:p-8 flex flex-col justify-between border border-black/[0.06] shadow-[0_12px_36px_rgba(0,0,0,0.04)]"
         >
           <div>
-            <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#D6DFE8]">
+            <div className="flex items-start justify-between gap-3 pb-4 border-b border-black/[0.06]">
               <div>
-                <h2 className="text-lg font-bold tracking-tight text-[#0E1B2C]">Front desk ticket</h2>
-                <p className="text-xs text-[#5B6B7C] mt-0.5">
+                <h2 className="text-xl font-semibold tracking-[-0.02em] text-[#1D1D1F]">Front desk ticket</h2>
+                <p className="text-xs text-[#6E6E73] mt-1 leading-relaxed">
                   Created while the patient talks. Try asking Aditi about fees, timings, or address too.
                 </p>
               </div>
               <span
                 className={`text-xs font-semibold whitespace-nowrap shrink-0 ${
                   ticket.urgent
-                    ? 'text-rose-700'
+                    ? 'text-[#FF3B30]'
                     : ticket.status === 'confirmed'
-                      ? 'text-emerald-700'
-                      : 'text-[#5B6B7C]'
+                      ? 'text-[#248A3D]'
+                      : 'text-[#6E6E73]'
                 }`}
               >
                 {ticket.urgent
@@ -937,34 +945,34 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
               </span>
             </div>
 
-            <dl className="divide-y divide-[#D6DFE8] mt-2 text-sm">
-              <div className="py-3 grid grid-cols-3 gap-2">
-                <dt className="text-[#5B6B7C]">Patient</dt>
-                <dd className={`col-span-2 font-semibold ${ticket.name ? 'text-[#0E1B2C]' : 'text-[#8A98A7] italic font-normal'}`}>
+            <dl className="divide-y divide-black/[0.06] mt-2 text-sm">
+              <div className="py-3.5 grid grid-cols-3 gap-2">
+                <dt className="text-[#6E6E73]">Patient</dt>
+                <dd className={`col-span-2 font-semibold ${ticket.name ? 'text-[#1D1D1F]' : 'text-[#86868B] italic font-normal'}`}>
                   {ticket.name || 'Waiting…'}
                 </dd>
               </div>
-              <div className="py-3 grid grid-cols-3 gap-2">
-                <dt className="text-[#5B6B7C]">Mobile</dt>
-                <dd className={`col-span-2 font-mono ${ticket.phone ? 'text-[#0E1B2C] font-semibold' : 'text-[#8A98A7] italic font-sans'}`}>
+              <div className="py-3.5 grid grid-cols-3 gap-2">
+                <dt className="text-[#6E6E73]">Mobile</dt>
+                <dd className={`col-span-2 font-mono ${ticket.phone ? 'text-[#1D1D1F] font-semibold' : 'text-[#86868B] italic font-sans'}`}>
                   {ticket.phone ? `+91 ${ticket.phone}` : 'Waiting…'}
                 </dd>
               </div>
-              <div className="py-3 grid grid-cols-3 gap-2">
-                <dt className="text-[#5B6B7C]">Reason</dt>
-                <dd className={`col-span-2 font-semibold ${ticket.reason ? 'text-[#0E1B2C]' : 'text-[#8A98A7] italic font-normal'}`}>
+              <div className="py-3.5 grid grid-cols-3 gap-2">
+                <dt className="text-[#6E6E73]">Reason</dt>
+                <dd className={`col-span-2 font-semibold ${ticket.reason ? 'text-[#1D1D1F]' : 'text-[#86868B] italic font-normal'}`}>
                   {ticket.reason || 'Waiting…'}
                 </dd>
               </div>
-              <div className="py-3 grid grid-cols-3 gap-2">
-                <dt className="text-[#5B6B7C]">Preferred slot</dt>
-                <dd className={`col-span-2 font-semibold ${ticket.slot ? 'text-[#0E1B2C]' : 'text-[#8A98A7] italic font-normal'}`}>
+              <div className="py-3.5 grid grid-cols-3 gap-2">
+                <dt className="text-[#6E6E73]">Preferred slot</dt>
+                <dd className={`col-span-2 font-semibold ${ticket.slot ? 'text-[#1D1D1F]' : 'text-[#86868B] italic font-normal'}`}>
                   {ticket.slot || 'Waiting…'}
                 </dd>
               </div>
-              <div className="py-3 grid grid-cols-3 gap-2">
-                <dt className="text-[#5B6B7C]">Safety</dt>
-                <dd className={`col-span-2 font-medium ${ticket.urgent ? 'text-rose-700 font-semibold flex items-center gap-1.5' : 'text-[#0E1B2C]'}`}>
+              <div className="py-3.5 grid grid-cols-3 gap-2">
+                <dt className="text-[#6E6E73]">Safety</dt>
+                <dd className={`col-span-2 font-medium ${ticket.urgent ? 'text-[#FF3B30] font-semibold flex items-center gap-1.5' : 'text-[#1D1D1F]'}`}>
                   {ticket.urgent && <ShieldAlert className="w-4 h-4 shrink-0" />}
                   <span>
                     {ticket.urgent
@@ -976,8 +984,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
             </dl>
           </div>
 
-          <div className="mt-6 pt-4 border-t border-[#D6DFE8] space-y-3">
-            <p className="text-xs text-[#5B6B7C]">
+          <div className="mt-6 pt-5 border-t border-black/[0.06] space-y-3">
+            <p className="text-xs text-[#6E6E73]">
               Severe pain, bleeding, swelling, or fever goes straight to your front desk staff.
             </p>
             <div className="flex flex-wrap gap-2.5">
@@ -985,14 +993,14 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                 href={`https://wa.me/${clinic.clinicWhatsApp}?text=${encodeURIComponent(summaryString)}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-4 py-2.5 rounded-xl bg-[#0E1B2C] hover:bg-[#1B2F4A] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                className="px-4 py-2.5 rounded-full bg-[#1D1D1F] hover:bg-black text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
               >
                 Preview WhatsApp message
               </a>
               {ticket.urgent && (
                 <a
                   href={`tel:${clinic.clinicPhone.replace(/[^\d+]/g, '')}`}
-                  className="px-4 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                  className="px-4 py-2.5 rounded-full bg-[#FF3B30] hover:bg-[#E6352B] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
                 >
                   Call {clinic.clinicPhone}
                 </a>
@@ -1006,7 +1014,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                     setTimeout(() => setCopiedSummary(false), 1800);
                   }
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#E3E9EF] hover:bg-[#D6DFE8] text-[#0E1B2C] text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-[#E8E8ED] hover:bg-[#D2D2D7] text-[#1D1D1F] text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Copy className="w-3.5 h-3.5" />
                 <span>{copiedSummary ? 'Copied' : 'Copy summary'}</span>

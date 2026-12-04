@@ -92,13 +92,13 @@ export function RoiWhiteLabel({ clinic, onUpdateClinic, onSwitchToVoice }: RoiWh
   return (
     <div className="space-y-8">
       {/* Missed Call ROI Calculator */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 rounded-2xl bg-[#101C2E] border border-white/10 p-6 sm:p-8">
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 rounded-[28px] bg-white border border-black/[0.06] shadow-[0_8px_30px_rgba(0,0,0,0.04)] p-6 sm:p-8">
         <div className="lg:col-span-7 space-y-5">
           <div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-[-0.03em] text-[#1D1D1F]">
               What do missed calls cost your clinic?
             </h1>
-            <p className="text-sm text-[#9FB1C4] mt-1">
+            <p className="text-sm text-[#6E6E73] mt-1.5">
               Adjust the sliders to match your front-desk phone log. Estimates first-visit revenue only.
             </p>
           </div>
@@ -157,11 +157,11 @@ export function RoiWhiteLabel({ clinic, onUpdateClinic, onSwitchToVoice }: RoiWh
               },
             ].map((s) => (
               <div key={s.id}>
-                <div className="flex justify-between text-sm mb-1">
-                  <label htmlFor={s.id} className="text-[#EAF0F6]">
+                <div className="flex justify-between text-sm mb-1.5">
+                  <label htmlFor={s.id} className="text-[#1D1D1F] font-medium">
                     {s.label}
                   </label>
-                  <span className="font-mono font-semibold text-white tabular-nums">{s.display}</span>
+                  <span className="font-mono font-semibold text-[#1D1D1F] tabular-nums">{s.display}</span>
                 </div>
                 <input
                   id={s.id}
@@ -171,39 +171,39 @@ export function RoiWhiteLabel({ clinic, onUpdateClinic, onSwitchToVoice }: RoiWh
                   step={s.step}
                   value={s.val}
                   onChange={(e) => s.onChange(Number(e.target.value))}
-                  className="w-full accent-[#F5B83D]"
+                  className="w-full accent-[#0071E3] cursor-pointer"
                 />
               </div>
             ))}
           </div>
         </div>
 
-        <div className="lg:col-span-5 rounded-2xl bg-[#F7F9FB] text-[#0E1B2C] p-6 sm:p-8 flex flex-col justify-between border border-[#D6DFE8]">
+        <div className="lg:col-span-5 rounded-[22px] bg-[#1D1D1F] text-white p-6 sm:p-8 flex flex-col justify-between">
           <div>
-            <p className="text-sm text-[#5B6B7C]">Estimated monthly revenue missed</p>
-            <div className="text-4xl sm:text-5xl font-display font-bold tracking-tight text-[#0E1B2C] mt-2 tabular-nums">
+            <p className="text-sm text-[#A1A1A6]">Estimated monthly revenue missed</p>
+            <div className="text-4xl sm:text-5xl font-display font-semibold tracking-[-0.03em] text-white mt-2 tabular-nums">
               {inr(monthlyMissed)}
             </div>
-            <p className="text-xs text-[#5B6B7C] mt-3 leading-relaxed">
+            <p className="text-xs text-[#A1A1A6] mt-3 leading-relaxed">
               Conservative estimate counting the first consultation only, excluding repeat dental procedures or family referrals.
             </p>
           </div>
 
-          <div className="mt-6 pt-5 border-t border-[#D6DFE8] flex flex-wrap gap-3">
+          <div className="mt-6 pt-5 border-t border-white/10 flex flex-wrap gap-3">
             <a
               href={`https://wa.me/917066100748?text=${encodeURIComponent(
                 `Hello ShrikantAI Innovation, we calculated ${inr(monthlyMissed)}/month in missed calls for ${clinic.clinicName} and would like to deploy Aditi.`,
               )}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="px-5 py-3 rounded-xl bg-[#F5B83D] hover:bg-[#E5A82E] text-[#2B1C00] font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+              className="px-5 py-2.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white font-medium text-sm transition-colors whitespace-nowrap shrink-0"
             >
               Recover this with Aditi
             </a>
             <button
               type="button"
               onClick={onSwitchToVoice}
-              className="px-5 py-3 rounded-xl bg-[#0E1B2C] hover:bg-[#1B2F4A] text-white font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+              className="px-5 py-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white font-medium text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Test Live Call
             </button>
@@ -212,17 +212,17 @@ export function RoiWhiteLabel({ clinic, onUpdateClinic, onSwitchToVoice }: RoiWh
       </section>
 
       {/* Clinic White-Label Personalization */}
-      <section className="rounded-2xl bg-[#101C2E] border border-white/10 p-6 sm:p-8">
+      <section className="rounded-[28px] bg-white border border-black/[0.06] shadow-[0_8px_30px_rgba(0,0,0,0.04)] p-6 sm:p-8">
         <div className="max-w-2xl mb-6">
-          <h2 className="text-xl font-bold text-white">Show this demo as your clinic</h2>
-          <p className="text-sm text-[#9FB1C4] mt-1">
+          <h2 className="text-xl font-semibold tracking-[-0.02em] text-[#1D1D1F]">Show this demo as your clinic</h2>
+          <p className="text-sm text-[#6E6E73] mt-1">
             Type your clinic’s details and Aditi becomes your receptionist instantly. Copy the link to share it with your team.
           </p>
         </div>
 
         <form onSubmit={handleApply} className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label htmlFor="wl-name" className="block text-xs text-[#9FB1C4] mb-1.5">
+            <label htmlFor="wl-name" className="block text-xs font-medium text-[#6E6E73] mb-1.5">
               Clinic name
             </label>
             <input
@@ -231,11 +231,11 @@ export function RoiWhiteLabel({ clinic, onUpdateClinic, onSwitchToVoice }: RoiWh
               maxLength={40}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full rounded-xl bg-[#09111E] border border-white/10 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#22A699]"
+              className="w-full rounded-xl bg-[#F5F5F7] border border-black/[0.06] px-3.5 py-2.5 text-sm text-[#1D1D1F] focus:outline-none focus:bg-white focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15"
             />
           </div>
           <div>
-            <label htmlFor="wl-wa" className="block text-xs text-[#9FB1C4] mb-1.5">
+            <label htmlFor="wl-wa" className="block text-xs font-medium text-[#6E6E73] mb-1.5">
               Clinic WhatsApp number (10 digits)
             </label>
             <input
@@ -243,11 +243,11 @@ export function RoiWhiteLabel({ clinic, onUpdateClinic, onSwitchToVoice }: RoiWh
               type="tel"
               value={waDigits}
               onChange={(e) => setWaDigits(e.target.value)}
-              className="w-full rounded-xl bg-[#09111E] border border-white/10 px-3.5 py-2.5 text-sm text-white font-mono focus:outline-none focus:border-[#22A699]"
+              className="w-full rounded-xl bg-[#F5F5F7] border border-black/[0.06] px-3.5 py-2.5 text-sm text-[#1D1D1F] font-mono focus:outline-none focus:bg-white focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15"
             />
           </div>
           <div>
-            <label htmlFor="wl-fee" className="block text-xs text-[#9FB1C4] mb-1.5">
+            <label htmlFor="wl-fee" className="block text-xs font-medium text-[#6E6E73] mb-1.5">
               Consultation fee
             </label>
             <input
@@ -256,11 +256,11 @@ export function RoiWhiteLabel({ clinic, onUpdateClinic, onSwitchToVoice }: RoiWh
               maxLength={20}
               value={fee}
               onChange={(e) => setFee(e.target.value)}
-              className="w-full rounded-xl bg-[#09111E] border border-white/10 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#22A699]"
+              className="w-full rounded-xl bg-[#F5F5F7] border border-black/[0.06] px-3.5 py-2.5 text-sm text-[#1D1D1F] focus:outline-none focus:bg-white focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15"
             />
           </div>
           <div>
-            <label htmlFor="wl-addr" className="block text-xs text-[#9FB1C4] mb-1.5">
+            <label htmlFor="wl-addr" className="block text-xs font-medium text-[#6E6E73] mb-1.5">
               Area or address
             </label>
             <input
@@ -269,11 +269,11 @@ export function RoiWhiteLabel({ clinic, onUpdateClinic, onSwitchToVoice }: RoiWh
               maxLength={60}
               value={address}
               onChange={(e) => setAddress(e.target.value)}
-              className="w-full rounded-xl bg-[#09111E] border border-white/10 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#22A699]"
+              className="w-full rounded-xl bg-[#F5F5F7] border border-black/[0.06] px-3.5 py-2.5 text-sm text-[#1D1D1F] focus:outline-none focus:bg-white focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15"
             />
           </div>
           <div>
-            <label htmlFor="wl-open" className="block text-xs text-[#9FB1C4] mb-1.5">
+            <label htmlFor="wl-open" className="block text-xs font-medium text-[#6E6E73] mb-1.5">
               Opens at (24h clock)
             </label>
             <input
@@ -283,11 +283,11 @@ export function RoiWhiteLabel({ clinic, onUpdateClinic, onSwitchToVoice }: RoiWh
               max={22}
               value={openHour}
               onChange={(e) => setOpenHour(Number(e.target.value))}
-              className="w-full rounded-xl bg-[#09111E] border border-white/10 px-3.5 py-2.5 text-sm text-white font-mono focus:outline-none focus:border-[#22A699]"
+              className="w-full rounded-xl bg-[#F5F5F7] border border-black/[0.06] px-3.5 py-2.5 text-sm text-[#1D1D1F] font-mono focus:outline-none focus:bg-white focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15"
             />
           </div>
           <div>
-            <label htmlFor="wl-close" className="block text-xs text-[#9FB1C4] mb-1.5">
+            <label htmlFor="wl-close" className="block text-xs font-medium text-[#6E6E73] mb-1.5">
               Closes at (24h clock)
             </label>
             <input
@@ -297,26 +297,26 @@ export function RoiWhiteLabel({ clinic, onUpdateClinic, onSwitchToVoice }: RoiWh
               max={23}
               value={closeHour}
               onChange={(e) => setCloseHour(Number(e.target.value))}
-              className="w-full rounded-xl bg-[#09111E] border border-white/10 px-3.5 py-2.5 text-sm text-white font-mono focus:outline-none focus:border-[#22A699]"
+              className="w-full rounded-xl bg-[#F5F5F7] border border-black/[0.06] px-3.5 py-2.5 text-sm text-[#1D1D1F] font-mono focus:outline-none focus:bg-white focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15"
             />
           </div>
 
           <div className="md:col-span-2 flex flex-wrap items-center gap-3 pt-2">
             <button
               type="submit"
-              className="px-5 py-2.5 rounded-xl bg-[#F5B83D] hover:bg-[#E5A82E] text-[#2B1C00] font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+              className="px-6 py-2.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white font-medium text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Apply Branding
             </button>
             <button
               type="button"
               onClick={handleCopyLink}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white hover:bg-[#EAF0F6] text-[#0E1B2C] font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-[#1D1D1F] hover:bg-black text-white font-medium text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {copiedLink ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
               <span>{copiedLink ? 'Copied Clinic URL' : 'Copy Shareable Clinic Link'}</span>
             </button>
-            {message && <span className="text-xs text-[#3CC9B8]">{message}</span>}
+            {message && <span className="text-xs font-medium text-[#248A3D]">{message}</span>}
           </div>
         </form>
       </section>

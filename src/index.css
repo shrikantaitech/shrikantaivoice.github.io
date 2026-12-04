@@ -3,14 +3,16 @@
 
 @layer base {
   :root {
-    --font-display: "Sora", "Hind", system-ui, sans-serif;
-    --font-sans: "Hind", "Noto Sans Devanagari", "Nirmala UI", system-ui, sans-serif;
+    --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Hind", system-ui, sans-serif;
+    --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Hind", "Noto Sans Devanagari", system-ui, sans-serif;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   h1, h2, h3, h4, .font-display {

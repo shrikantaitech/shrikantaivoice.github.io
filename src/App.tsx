@@ -202,19 +202,19 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#09111E] text-[#EAF0F6]">
-      {/* Clean 3-Zone Clinic Top Bar */}
-      <header className="sticky top-0 z-30 bg-[#09111E]/90 backdrop-blur-md border-b border-white/10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+    <div className="min-h-screen bg-[#F5F5F7] text-[#1D1D1F]">
+      {/* Apple-Style Frosted 3-Zone Top Bar */}
+      <header className="sticky top-0 z-30 bg-[#F5F5F7]/80 backdrop-blur-xl border-b border-black/[0.08]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
           <button
             type="button"
             onClick={() => setActiveTab('voice')}
-            className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
+            className="font-display text-[17px] font-semibold tracking-[-0.02em] text-[#1D1D1F] whitespace-nowrap shrink-0 cursor-pointer"
           >
             ShrikantAI Innovation
           </button>
 
-          <nav className="flex items-center gap-5 sm:gap-8 overflow-x-auto text-sm font-medium" aria-label="Clinic navigation">
+          <nav className="flex items-center gap-6 sm:gap-8 overflow-x-auto text-[13px] font-medium" aria-label="Clinic navigation">
             {(
               [
                 { id: 'voice', label: 'Receptionist' },
@@ -226,10 +226,10 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`py-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                className={`py-4 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                   activeTab === tab.id
-                    ? 'text-white border-b-2 border-[#22A699]'
-                    : 'text-[#9FB1C4] hover:text-white'
+                    ? 'text-[#1D1D1F] font-semibold border-[#0071E3]'
+                    : 'text-[#6E6E73] hover:text-[#1D1D1F] border-transparent'
                 }`}
               >
                 {tab.label}
@@ -243,7 +243,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleSignOut}
-                  className="px-4 py-2 rounded-lg border border-white/15 text-xs font-semibold text-white hover:bg-white/5 transition-colors whitespace-nowrap shrink-0"
+                  className="px-4 py-1.5 rounded-full border border-black/15 bg-white text-xs font-medium text-[#1D1D1F] hover:bg-[#E8E8ED] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Sign Out
                 </button>
@@ -251,7 +251,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setAuthModalOpen(true)}
-                  className="px-4 py-2 rounded-lg bg-[#22A699] hover:bg-[#3CC9B8] text-[#04201D] text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                  className="px-4 py-1.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Staff Login
                 </button>
@@ -261,7 +261,7 @@ export default function App() {
                 href={`https://wa.me/${clinic.clinicWhatsApp}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-4 py-2 rounded-lg bg-[#22A699] hover:bg-[#3CC9B8] text-[#04201D] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 inline-block"
+                className="px-4 py-1.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 inline-block"
               >
                 WhatsApp Clinic
               </a>
@@ -271,7 +271,7 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
         {activeTab === 'voice' && (
           <VoiceStudio
             clinic={clinic}
@@ -320,8 +320,8 @@ export default function App() {
         )}
       </main>
 
-      {/* Quiet Footer */}
-      <footer className="max-w-7xl mx-auto px-4 sm:px-6 py-8 border-t border-white/10 text-xs text-[#7F93A8] flex flex-col sm:flex-row justify-between gap-4">
+      {/* Quiet Apple-Style Footer */}
+      <footer className="max-w-7xl mx-auto px-4 sm:px-6 py-8 border-t border-black/[0.08] text-xs text-[#6E6E73] flex flex-col sm:flex-row justify-between gap-4">
         <span>ShrikantAI Innovation · Aditi AI Receptionist</span>
         <a
           href={`https://wa.me/917066100748?text=${encodeURIComponent(
@@ -329,7 +329,7 @@ export default function App() {
           )}`}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-[#F5B83D] font-semibold hover:underline whitespace-nowrap"
+          className="text-[#0071E3] font-medium hover:underline whitespace-nowrap"
         >
           Get Aditi for my clinic
         </a>
