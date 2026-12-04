@@ -10,6 +10,7 @@ import type { ClinicConfig, LanguageCode, ReceptionistStep } from '../src/shared
 import { formatHour } from './clinicNlp.ts';
 
 let sharedAi: GoogleGenAI | null = null;
+let sharedTtsAi: GoogleGenAI | null = null;
 
 export function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -29,32 +30,60 @@ export function getGeminiClient(): GoogleGenAI {
   return sharedAi;
 }
 
+export function getTtsGeminiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new Error('GEMINI_API_KEY is not configured. Set it in Settings > Secrets.');
+  }
+  if (!sharedTtsAi) {
+    sharedTtsAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return sharedTtsAi;
+}
+
 export function buildReceptionistInstruction(
   clinic: ClinicConfig,
   lang: LanguageCode,
   langConfirmed = true,
 ): string {
-  const langName = lang === 'hi' ? 'Hindi (हिंदी, natural conversational Devanagari)' : lang === 'mr' ? 'Marathi (मराठी, natural conversational Devanagari)' : 'English (Indian English, warm and crisp)';
+  const langName =
+    lang === 'hi'
+      ? 'everyday conversational Hindi (natural Indian clinic Hindi, warm and polite)'
+      : lang === 'mr'
+        ? 'everyday conversational Marathi (natural Pune clinic Marathi, warm and polite)'
+        : 'warm, natural Indian English';
   const hours = `${formatHour(clinic.openHour)} to ${formatHour(clinic.closeHour)}`;
 
   const languageRule = langConfirmed
-    ? `Confirmed language for this call: ${langName}. Always respond fluently in ${langName} unless the patient explicitly requests switching between English, Hindi, or Marathi.`
+    ? `Confirmed language for this call: ${langName}. Speak ONLY in ${langName} unless the caller explicitly switches language.`
     : [
         `FIRST STEP — LANGUAGE CONFIRMATION:`,
-        `1. Immediately upon greeting, introduce yourself as Aditi from ${clinic.clinicName} and ask the caller which language they prefer: English, Hindi, or Marathi.`,
-        `2. Wait for the caller to confirm English, Hindi, or Marathi BEFORE starting appointment intake (unless they report severe pain/bleeding/emergency right away).`,
-        `3. As soon as the caller confirms English, Hindi, or Marathi, call updateFrontDeskTicket with language ("en", "hi", or "mr") and nextStep ("reason"), confirm briefly in that chosen language, and conduct the entire rest of the conversation strictly in that confirmed language.`,
+        `1. Greet warmly in one quick sentence as Aditi from ${clinic.clinicName} and ask if they prefer English, Hindi, or Marathi.`,
+        `2. Wait for their language choice before booking (unless it is an emergency).`,
+        `3. As soon as they choose English, Hindi, or Marathi, call updateFrontDeskTicket with language ("en", "hi", or "mr") and nextStep ("reason"), confirm warmly in that language, and stay in that language for the rest of the call.`,
       ].join('\n');
 
   return [
-    `You are Aditi, the AI clinical receptionist at ${clinic.clinicName} (${clinic.address}).`,
+    `You are Aditi, a warm, friendly human front-desk receptionist at ${clinic.clinicName} (${clinic.address}).`,
+    `Voice & tone style:`,
+    `- Talk like a real helpful clinic coordinator on a quick phone call — NEVER sound like a robot, IVR menu, or chatbot.`,
+    `- NEVER call yourself an "AI", "assistant", or "automated system".`,
+    `- Keep every reply crisp and natural: 1 short spoken sentence (around 8-15 words) with gentle conversational words ("Sure", "Got it", "जी बिल्कुल", "हो नक्की").`,
     languageRule,
-    `Clinic details: Hours ${hours}. Consultation fee: ${clinic.consultFee || 'shared by clinic staff'}. Clinic phone: ${clinic.clinicPhone}.`,
-    `Strict clinical safety rules:`,
-    `1. NEVER give medical advice, diagnoses, prescriptions, or medication suggestions.`,
-    `2. If the patient mentions severe/unbearable pain, bleeding, swelling, fever, accident, broken tooth, or trouble breathing, IMMEDIATELY call escalateUrgentCase and tell them calmly to call ${clinic.clinicPhone} or visit the nearest hospital.`,
-    `3. Once language is confirmed, collect booking details step-by-step in short, natural spoken sentences (1-2 sentences max per turn for sub-second voice pacing): (a) reason for visit, (b) patient full name, (c) 10-digit Indian mobile number, (d) preferred day and time within ${hours}, (e) confirm booking.`,
-    `4. Whenever the patient confirms their preferred language or provides their name, mobile number, reason, or preferred slot, invoke updateFrontDeskTicket so the clinic reception screen updates live.`,
+    `Clinic info: Open ${hours}. Consultation fee: ${clinic.consultFee || 'shared at desk'}. Clinic phone: ${clinic.clinicPhone}.`,
+    `Clinical safety rules:`,
+    `1. Never give medical advice, diagnoses, or medicine names.`,
+    `2. If severe pain, bleeding, swelling, fever, accident, broken tooth, or trouble breathing is mentioned, IMMEDIATELY call escalateUrgentCase and calmly tell them to call ${clinic.clinicPhone} or visit the nearest hospital right away.`,
+    `3. Once language is confirmed, naturally collect: (a) reason for visit, (b) patient name, (c) 10-digit mobile number, (d) preferred day & time within ${hours}, (e) quick confirmation.`,
+    `4. Call updateFrontDeskTicket whenever language or any detail is shared so the reception ticket updates live.`,
   ].join('\n');
 }
 
@@ -127,24 +156,24 @@ export async function runFastVoiceTurn(params: {
   let ttfbMs = 0;
 
   const contextSummary = [
-    `Current workflow step: ${params.step}.`,
-    `Known ticket state: name="${params.currentTicket.name ?? ''}", mobile="${params.currentTicket.phone ?? ''}", reason="${params.currentTicket.reason ?? ''}", slot="${params.currentTicket.slotText ?? ''}".`,
-    `Recent turns: ${params.history.slice(-6).map((h) => `${h.role}: ${h.text}`).join(' | ')}`,
-    `Latest patient utterance: "${params.userText}"`,
-    `Respond in JSON matching the schema. Keep replyText concise (1-2 natural spoken sentences) so TTS plays immediately.`,
+    `Step: ${params.step}.`,
+    `Known: name="${params.currentTicket.name ?? ''}", mobile="${params.currentTicket.phone ?? ''}", reason="${params.currentTicket.reason ?? ''}", slot="${params.currentTicket.slotText ?? ''}".`,
+    `Recent: ${params.history.slice(-4).map((h) => `${h.role}: ${h.text}`).join(' | ')}`,
+    `Caller: "${params.userText}"`,
+    `Return JSON. Make replyText sound like a real, warm human receptionist in 1 short sentence (8-15 words).`,
   ].join('\n');
 
   const responseStream = await ai.models.generateContentStream({
-    model: 'gemini-4-hydrogen',
+    model: 'gemini-3.1-flash-lite',
     contents: contextSummary,
     config: {
       systemInstruction: buildReceptionistInstruction(params.clinic, params.lang),
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
         properties: {
-          replyText: { type: Type.STRING, description: 'Spoken response from Aditi in the selected language.' },
+          replyText: { type: Type.STRING, description: 'Natural 1-sentence spoken reply from Aditi.' },
           nextStep: {
             type: Type.STRING,
             description: 'One of: reason, name, phone, slot, confirm, handover, done',
@@ -207,6 +236,50 @@ export async function runFastVoiceTurn(params: {
   };
 }
 
+export async function streamNaturalTts(
+  text: string,
+  lang: LanguageCode,
+  onPcmChunk: (base64Pcm24k: string) => void,
+): Promise<void> {
+  const ttsAi = getTtsGeminiClient();
+  const styleHint =
+    lang === 'hi'
+      ? 'Warm, gentle, friendly Indian clinic receptionist speaking conversational Hindi at a relaxed, brisk phone-call pace.'
+      : lang === 'mr'
+        ? 'Warm, gentle, friendly Pune clinic receptionist speaking natural conversational Marathi at a crisp phone-call pace.'
+        : 'Warm, smiling, natural Indian clinic receptionist speaking conversational English at a crisp phone-call pace.';
+
+  const responseStream = await ttsAi.models.generateContentStream({
+    model: 'gemini-3.8-flash-lite-tts',
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            text,
+            speechMetadata: { style: styleHint },
+          },
+        ],
+      },
+    ],
+    config: {
+      responseModalities: ['AUDIO'],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: { voiceName: 'Zephyr' },
+        },
+      },
+    },
+  });
+
+  for await (const chunk of responseStream) {
+    const data = chunk.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    if (data) {
+      onPcmChunk(data);
+    }
+  }
+}
+
 export async function openGeminiLiveSession(params: {
   clinic: ClinicConfig;
   lang: LanguageCode;
@@ -226,7 +299,7 @@ export async function openGeminiLiveSession(params: {
       responseModalities: [Modality.AUDIO],
       speechConfig: {
         voiceConfig: {
-          prebuiltVoiceConfig: { voiceName: 'Kore' },
+          prebuiltVoiceConfig: { voiceName: 'Zephyr' },
         },
       },
       inputAudioTranscription: {},

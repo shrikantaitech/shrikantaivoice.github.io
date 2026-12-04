@@ -309,12 +309,12 @@ export function attachWebSocketHub(server: http.Server): void {
       if (clientWs.readyState === WebSocket.OPEN) {
         clientWs.send(JSON.stringify({ type: 'ready', sessionId, engine: 'gemini-3.8-live' }));
       }
-      const greetInstruction = `Hello, I am Aditi from ${clinic.clinicName}. Which language would you prefer — English, Hindi, or Marathi?`;
+      const greetInstruction = `Hi! This is Aditi from ${clinic.clinicName}. Would you prefer English, Hindi, or Marathi?`;
       liveSession.sendClientContent({
         turns: [
           {
             role: 'user',
-            parts: [{ text: `Call connected. Introduce yourself warmly aloud and ask which language the caller prefers (English, Hindi, or Marathi): "${greetInstruction}"` }],
+            parts: [{ text: `Call connected. Greet the caller warmly aloud in one crisp sentence: "${greetInstruction}"` }],
           },
         ],
         turnComplete: true,
@@ -354,8 +354,9 @@ export function attachWebSocketHub(server: http.Server): void {
           applyConfirmedLangFromText(msg.text);
           lastAudioSentAt = performance.now();
           recordedFirstChunkLatency = false;
-          liveSession.sendRealtimeInput({
-            text: msg.text,
+          liveSession.sendClientContent({
+            turns: [{ role: 'user', parts: [{ text: msg.text }] }],
+            turnComplete: true,
           });
         }
       } catch {

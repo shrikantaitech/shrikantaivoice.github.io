@@ -117,11 +117,11 @@ export function detectPreferredLanguage(raw: string): LanguageCode | null {
 
 export function getLanguageConfirmReply(lang: LanguageCode): string {
   if (lang === 'hi') {
-    return 'धन्यवाद! हम हिंदी में बात करेंगे। बताइए, मैं आपकी क्या मदद कर सकती हूँ?';
+    return 'जी बिल्कुल, हम हिंदी में बात करते हैं। बताइए, आज क्या तकलीफ़ है या किसलिए आना चाहते हैं?';
   }
   if (lang === 'mr') {
-    return 'धन्यवाद! आपण मराठीतून बोलूया. सांगा, मी तुम्हाला कशी मदत करू शकते?';
+    return 'हो नक्की, आपण मराठीत बोलूया! सांगा, आज दातांचा काय त्रास होतोय किंवा कशासाठी अपॉइंटमेंट हवीय?';
   }
-  return 'Thank you! We will continue in English. How can I help you today?';
+  return "Of course, let's speak in English! Tell me, what brings you in or how can I help today?";
 }
 

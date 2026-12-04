@@ -29,7 +29,7 @@ import {
   parsePreferredSlot,
 } from './server/clinicNlp.ts';
 import { signWebhookPayload } from './server/crypto.ts';
-import { runFastVoiceTurn } from './server/geminiClient.ts';
+import { getGeminiClient, getTtsGeminiClient, runFastVoiceTurn, streamNaturalTts } from './server/geminiClient.ts';
 import {
   appendTelemetryLog,
   getAnalyticsSnapshot,
@@ -343,7 +343,7 @@ app.post('/api/voice/turn', async (req, res) => {
       const nextStep: ReceptionistStep = chosenLang ? 'reason' : 'language';
       const replyText = chosenLang
         ? getLanguageConfirmReply(chosenLang)
-        : 'Please confirm your preferred language: English, Hindi, or Marathi.';
+        : "Sorry, I didn't catch that — would you prefer English, Hindi, or Marathi?";
       const latencyMs = Math.max(3, Math.round(performance.now() - t0));
 
       const ticket = upsertTicket({
@@ -464,6 +464,39 @@ app.post('/api/voice/turn', async (req, res) => {
   }
 });
 
+app.post('/api/voice/tts', async (req, res) => {
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 600) : '';
+  const lang: LanguageCode = req.body?.lang === 'hi' || req.body?.lang === 'mr' ? req.body.lang : 'en';
+  if (!text) {
+    res.status(400).json({ error: 'empty_text' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.flushHeaders?.();
+
+  let clientClosed = false;
+  req.on('close', () => {
+    clientClosed = true;
+  });
+
+  try {
+    await streamNaturalTts(text, lang, (chunk) => {
+      if (!clientClosed && !res.writableEnded) {
+        res.write(`${JSON.stringify({ chunk })}\n`);
+      }
+    });
+    if (!res.writableEnded) res.end();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'TTS streaming error';
+    if (!res.writableEnded) {
+      res.write(`${JSON.stringify({ error: msg })}\n`);
+      res.end();
+    }
+  }
+});
+
 /* ==================== PROTECTED TELEMETRY, TICKETS & AWS LAMBDA DISPATCH ==================== */
 app.get('/api/analytics', (_req, res) => {
   res.json(getAnalyticsSnapshot());
@@ -577,6 +610,13 @@ async function startServer() {
       appType: 'spa',
     });
     app.use(vite.middlewares);
+  }
+
+  try {
+    getGeminiClient();
+    getTtsGeminiClient();
+  } catch {
+    // Key may be absent in local preview without secrets
   }
 
   server.listen(PORT, '0.0.0.0', () => {

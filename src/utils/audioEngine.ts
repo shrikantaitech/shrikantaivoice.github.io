@@ -135,8 +135,8 @@ export class VoiceAudioPipeline {
     this.freqBuf = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
     this.timeBuf = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
 
-    // 2048 samples @ 16kHz = ~128ms frame window for crisp sub-200ms streaming
-    this.processor = this.inputCtx.createScriptProcessor(2048, 1, 1);
+    // 1024 samples @ 16kHz = ~64ms frame window for ultra-low-latency streaming
+    this.processor = this.inputCtx.createScriptProcessor(1024, 1, 1);
     this.muteSink = this.inputCtx.createGain();
     this.muteSink.gain.value = 0;
 
@@ -192,8 +192,8 @@ export class VoiceAudioPipeline {
     src.connect(this.outputGain);
 
     const now = outCtx.currentTime;
-    // 45ms jitter cushion prevents network packet gaps/crackles while staying ultra-responsive
-    const startAt = this.nextStartTime <= now + 0.005 ? now + 0.045 : this.nextStartTime;
+    // 22ms jitter cushion keeps chunk transitions gapless with near-instant start
+    const startAt = this.nextStartTime <= now + 0.004 ? now + 0.022 : this.nextStartTime;
     src.start(startAt);
     this.nextStartTime = startAt + buffer.duration;
 

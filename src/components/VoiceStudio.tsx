@@ -48,7 +48,7 @@ const LANG_COPY: Record<
   en: {
     code: 'en-IN',
     label: 'English',
-    greet: (c) => `Hello, this is Aditi, the AI receptionist at ${c}. How can I help you today?`,
+    greet: (c) => `Hi! This is Aditi from ${c}. How can I help you today?`,
     reasons: ['Toothache', 'Teeth cleaning', 'Braces enquiry', 'General checkup'],
     slots: ['Tomorrow 11:00 AM', 'Tomorrow 5:00 PM', 'Today 6:00 PM'],
     yes: 'Yes, confirm',
@@ -57,7 +57,7 @@ const LANG_COPY: Record<
   hi: {
     code: 'hi-IN',
     label: 'हिंदी',
-    greet: (c) => `नमस्ते, मैं अदिति हूँ, ${c} की AI रिसेप्शनिस्ट। मैं आपकी क्या मदद कर सकती हूँ?`,
+    greet: (c) => `नमस्ते! मैं अदिति बोल रही हूँ ${c} से। बताइए, आज मैं आपकी क्या मदद कर सकती हूँ?`,
     reasons: ['दांत में दर्द', 'दांतों की सफाई', 'ब्रेसेस की जानकारी', 'सामान्य जांच'],
     slots: ['कल सुबह 11:00 AM', 'कल शाम 5:00 PM', 'आज शाम 6:00 PM'],
     yes: 'हाँ, पक्का करें',
@@ -66,7 +66,7 @@ const LANG_COPY: Record<
   mr: {
     code: 'mr-IN',
     label: 'मराठी',
-    greet: (c) => `नमस्कार, मी अदिती, ${c} ची AI रिसेप्शनिस्ट. मी तुम्हाला कशी मदत करू?`,
+    greet: (c) => `नमस्कार! मी अदिती बोलतेय ${c} मधून. सांगा, आज मी तुम्हाला कशी मदत करू शकते?`,
     reasons: ['दात दुखतोय', 'दातांची स्वच्छता', 'ब्रेसेसची माहिती', 'सामान्य तपासणी'],
     slots: ['उद्या सकाळी 11:00 AM', 'उद्या संध्याकाळी 5:00 PM', 'आज संध्याकाळी 6:00 PM'],
     yes: 'होय, निश्चित करा',
@@ -106,6 +106,11 @@ export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated
     status: 'in_progress',
   });
 
+interface BrowserSpeechRecognitionResult {
+  readonly isFinal: boolean;
+  readonly [index: number]: { readonly transcript: string };
+}
+
 interface BrowserSpeechRecognition extends EventTarget {
   lang: string;
   interimResults: boolean;
@@ -113,7 +118,7 @@ interface BrowserSpeechRecognition extends EventTarget {
   start: () => void;
   abort: () => void;
   onstart: (() => void) | null;
-  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onresult: ((event: { resultIndex?: number; results: ArrayLike<BrowserSpeechRecognitionResult> }) => void) | null;
   onerror: ((event: { error: string }) => void) | null;
   onend: (() => void) | null;
 }
@@ -130,6 +135,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   const sessionIdRef = useRef<string>('');
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<VoiceAudioPipeline | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
   const micMonitorRef = useRef<MicLevelMonitor | null>(null);
   const micLevelRef = useRef<number>(0);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
@@ -175,11 +181,18 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
 
   useEffect(() => {
     if (!soundOn) {
+      speakTokenRef.current += 1;
+      isSpeakingRef.current = false;
+      ttsAbortRef.current?.abort();
+      ttsAbortRef.current = null;
       if (typeof window !== 'undefined' && window.speechSynthesis) {
         window.speechSynthesis.cancel();
       }
       if (audioRef.current) {
         audioRef.current.interruptOutput();
+      }
+      if (callActiveRef.current) {
+        setOrbMode('listening');
       }
     }
   }, [soundOn]);
@@ -299,9 +312,9 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     startBrowserMicMonitor();
     const rec = new SR();
     let gotResult = false;
-    let transientDelayMs = 260;
+    let transientDelayMs = 80;
     rec.lang = LANG_COPY[langRef.current].code;
-    rec.interimResults = false;
+    rec.interimResults = true;
     rec.maxAlternatives = 1;
 
     rec.onstart = () => {
@@ -310,10 +323,23 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     };
 
     rec.onresult = (event) => {
-      gotResult = true;
-      const spoken = event.results?.[0]?.[0]?.transcript ?? '';
-      if (spoken.trim()) {
-        void sendTurnRef.current(spoken);
+      let finalChunk = '';
+      let interimChunk = '';
+      const startIdx = event.resultIndex ?? 0;
+      for (let i = startIdx; i < event.results.length; i += 1) {
+        const res = event.results[i];
+        const txt = res?.[0]?.transcript ?? '';
+        if (res.isFinal) {
+          finalChunk += txt;
+        } else {
+          interimChunk += txt;
+        }
+      }
+      if (finalChunk.trim()) {
+        gotResult = true;
+        void sendTurnRef.current(finalChunk);
+      } else if (interimChunk.trim()) {
+        setCaption({ who: 'user', text: interimChunk.trim() });
       }
     };
 
@@ -329,7 +355,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         setOrbMode('idle');
         setStatusText('No microphone detected. Use buttons or type your answer.');
       } else if (event.error === 'network') {
-        transientDelayMs = 900;
+        transientDelayMs = 650;
       }
     };
 
@@ -359,7 +385,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       listenRetryTimerRef.current = window.setTimeout(() => {
         listenRetryTimerRef.current = null;
         startBrowserListening();
-      }, 450);
+      }, 250);
     }
   }, [startBrowserMicMonitor, stopBrowserListening, stopBrowserMicMonitor]);
 
@@ -429,8 +455,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       if (match) utter.voice = match;
       utter.lang = match?.lang || code;
       utter.volume = 1;
-      utter.rate = 0.96;
-      utter.pitch = 1;
+      utter.rate = 1.03;
+      utter.pitch = 1.03;
 
       let settled = false;
       let fallbackTimer = 0;
@@ -457,18 +483,109 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         synth.speak(utter);
         fallbackTimer = window.setTimeout(
           settle,
-          Math.max(3000, Math.min(14000, text.length * 105)),
+          Math.max(2600, Math.min(12000, text.length * 95)),
         );
       };
 
       if (hadActive) {
-        // Brief pause after synth.cancel() avoids clipped first syllables in Chromium
-        window.setTimeout(startSpeaking, 55);
+        window.setTimeout(startSpeaking, 35);
       } else {
         startSpeaking();
       }
     },
     [startBrowserListening, stopBrowserListening, stopBrowserMicMonitor],
+  );
+
+  const speakNaturalResponse = useCallback(
+    (text: string, autoListenAfter = true) => {
+      ttsAbortRef.current?.abort();
+      ttsAbortRef.current = null;
+
+      if (!backendAvailable || !soundOnRef.current) {
+        speakBrowserTts(text, autoListenAfter);
+        return;
+      }
+
+      stopBrowserListening();
+      stopBrowserMicMonitor();
+      isSpeakingRef.current = true;
+      const myToken = ++speakTokenRef.current;
+      const controller = new AbortController();
+      ttsAbortRef.current = controller;
+
+      const pipeline = audioRef.current ?? new VoiceAudioPipeline();
+      audioRef.current = pipeline;
+      pipeline.interruptOutput();
+
+      let streamDone = false;
+      let gotAudioChunk = false;
+
+      const finishStreamTurn = () => {
+        if (myToken !== speakTokenRef.current) return;
+        isSpeakingRef.current = false;
+        if (!callActiveRef.current) return;
+        if (autoListenAfter && !usingWsVoiceRef.current) {
+          startBrowserListening();
+        } else {
+          setOrbMode('idle');
+        }
+      };
+
+      pipeline.setOnPlaybackDrain(() => {
+        if (streamDone) {
+          finishStreamTurn();
+        }
+      });
+
+      void (async () => {
+        try {
+          const res = await fetch(`${apiBase}/api/voice/tts`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text, lang: langRef.current }),
+            signal: controller.signal,
+          });
+          if (!res.ok || !res.body) {
+            throw new Error('TTS stream unavailable');
+          }
+
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let carry = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (myToken !== speakTokenRef.current || !callActiveRef.current) return;
+
+            carry += decoder.decode(value, { stream: true });
+            const lines = carry.split('\n');
+            carry = lines.pop() ?? '';
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed) continue;
+              const parsed = JSON.parse(trimmed) as { chunk?: string; error?: string };
+              if (parsed.chunk) {
+                gotAudioChunk = true;
+                setOrbMode('speaking');
+                pipeline.playPcm24kChunk(parsed.chunk);
+              }
+            }
+          }
+          streamDone = true;
+          if (!gotAudioChunk) {
+            speakBrowserTts(text, autoListenAfter);
+          } else if (!pipeline.isPlayingOutput()) {
+            finishStreamTurn();
+          }
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          if (myToken === speakTokenRef.current && callActiveRef.current) {
+            speakBrowserTts(text, autoListenAfter);
+          }
+        }
+      })();
+    },
+    [apiBase, backendAvailable, speakBrowserTts, startBrowserListening, stopBrowserListening, stopBrowserMicMonitor],
   );
 
   const sampleMic = useCallback((binsOut: Uint8Array) => {
@@ -493,6 +610,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     isSpeakingRef.current = false;
     micLevelRef.current = 0;
     speakTokenRef.current += 1;
+    ttsAbortRef.current?.abort();
+    ttsAbortRef.current = null;
     stopBrowserListening();
     setCallActive(false);
     setOrbMode('idle');
@@ -550,18 +669,18 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     stepRef.current = 'language';
     setStep('language');
 
-    const introGreeting = `Hello, I am Aditi from ${clinic.clinicName}. Which language would you prefer — English, Hindi, or Marathi?`;
+    const introGreeting = `Hi! This is Aditi from ${clinic.clinicName}. Would you prefer English, Hindi, or Marathi?`;
 
     if (!backendAvailable) {
       usingWsVoiceRef.current = false;
       appendLog('agent', introGreeting);
       setStatusText('Aditi is speaking…');
-      speakBrowserTts(introGreeting, true);
+      speakNaturalResponse(introGreeting, true);
       return;
     }
 
     usingWsVoiceRef.current = true;
-    setStatusText('Connecting to Aditi…');
+    setStatusText('Connecting voice…');
 
     const wsOrigin = apiBase
       ? apiBase.replace(/^http/, 'ws')
@@ -599,7 +718,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         : introGreeting;
       appendLog('agent', fallbackPrompt);
       setStatusText('Aditi is speaking…');
-      speakBrowserTts(fallbackPrompt, true);
+      speakNaturalResponse(fallbackPrompt, true);
     };
 
     ws.onmessage = (evt) => {
@@ -709,6 +828,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       if (!clean || !callActiveRef.current) return;
       stopBrowserListening();
       speakTokenRef.current += 1;
+      ttsAbortRef.current?.abort();
+      ttsAbortRef.current = null;
       if (typeof window !== 'undefined' && window.speechSynthesis) {
         window.speechSynthesis.cancel();
       }
@@ -767,7 +888,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         if (!shouldContinueListening) {
           setStatusText(data.urgent ? 'Handed to clinic staff.' : 'Booking request ready.');
         }
-        speakBrowserTts(data.replyText, shouldContinueListening);
+        speakNaturalResponse(data.replyText, shouldContinueListening);
         return;
       }
 
@@ -829,7 +950,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
 
         const shouldContinueListening =
           !usingWsVoiceRef.current && data.step !== 'done' && data.step !== 'handover';
-        speakBrowserTts(data.replyText, shouldContinueListening);
+        speakNaturalResponse(data.replyText, shouldContinueListening);
 
         if (data.step === 'done' || data.step === 'handover') {
           setStatusText(data.urgent ? 'Handed to clinic staff.' : 'Booking request ready.');
@@ -854,7 +975,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       backendAvailable,
       clinic,
       onTicketUpdated,
-      speakBrowserTts,
+      speakNaturalResponse,
       startBrowserListening,
       stopBrowserListening,
     ],
@@ -931,7 +1052,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                 </div>
                 <div className="min-w-0">
                   <div className="font-semibold text-[#1D1D1F] leading-tight tracking-[-0.01em] text-sm sm:text-base">Aditi</div>
-                  <div className="text-xs text-[#6E6E73] truncate">{clinic.clinicName} · AI receptionist</div>
+                  <div className="text-xs text-[#6E6E73] truncate">{clinic.clinicName} · Front desk</div>
                 </div>
               </div>
 
