@@ -1,0 +1,744 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Copy,
+  Mic,
+  Phone,
+  PhoneOff,
+  Send,
+  ShieldAlert,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import type {
+  ClinicConfig,
+  FrontDeskTicket,
+  LanguageCode,
+  ReceptionistStep,
+  VoiceTurnResult,
+} from '../shared/types.ts';
+import { VoiceAudioPipeline } from '../utils/audioEngine.ts';
+import { runStaticClinicTurn } from '../utils/staticDemoEngine.ts';
+import { LiquidOrb } from './LiquidOrb.tsx';
+
+interface VoiceStudioProps {
+  clinic: ClinicConfig;
+  backendAvailable: boolean;
+  apiBase: string;
+  onTicketUpdated?: (ticket: FrontDeskTicket) => void;
+}
+
+interface TranscriptItem {
+  id: string;
+  who: 'agent' | 'user';
+  text: string;
+}
+
+const LANG_COPY: Record<
+  LanguageCode,
+  {
+    code: string;
+    label: string;
+    greet: (c: string) => string;
+    reasons: string[];
+    slots: string[];
+    yes: string;
+    no: string;
+  }
+> = {
+  en: {
+    code: 'en-IN',
+    label: 'English',
+    greet: (c) => `Hello, this is Aditi, the AI receptionist at ${c}. How can I help you today?`,
+    reasons: ['Toothache', 'Teeth cleaning', 'Braces enquiry', 'General checkup'],
+    slots: ['Tomorrow 11:00 AM', 'Tomorrow 5:00 PM', 'Today 6:00 PM'],
+    yes: 'Yes, confirm',
+    no: 'Change slot',
+  },
+  hi: {
+    code: 'hi-IN',
+    label: 'हिंदी',
+    greet: (c) => `नमस्ते, मैं अदिति हूँ, ${c} की AI रिसेप्शनिस्ट। मैं आपकी क्या मदद कर सकती हूँ?`,
+    reasons: ['दांत में दर्द', 'दांतों की सफाई', 'ब्रेसेस की जानकारी', 'सामान्य जांच'],
+    slots: ['कल सुबह 11:00 AM', 'कल शाम 5:00 PM', 'आज शाम 6:00 PM'],
+    yes: 'हाँ, पक्का करें',
+    no: 'समय बदलें',
+  },
+  mr: {
+    code: 'mr-IN',
+    label: 'मराठी',
+    greet: (c) => `नमस्कार, मी अदिती, ${c} ची AI रिसेप्शनिस्ट. मी तुम्हाला कशी मदत करू?`,
+    reasons: ['दात दुखतोय', 'दातांची स्वच्छता', 'ब्रेसेसची माहिती', 'सामान्य तपासणी'],
+    slots: ['उद्या सकाळी 11:00 AM', 'उद्या संध्याकाळी 5:00 PM', 'आज संध्याकाळी 6:00 PM'],
+    yes: 'होय, निश्चित करा',
+    no: 'वेळ बदला',
+  },
+};
+
+export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated }: VoiceStudioProps) {
+  const [lang, setLang] = useState<LanguageCode>('en');
+  const [callActive, setCallActive] = useState(false);
+  const [soundOn, setSoundOn] = useState(true);
+  const [orbMode, setOrbMode] = useState<'idle' | 'listening' | 'speaking'>('idle');
+  const [statusText, setStatusText] = useState(`Aditi at ${clinic.clinicName} is ready.`);
+  const [step, setStep] = useState<ReceptionistStep>('idle');
+  const [caption, setCaption] = useState<{ who: 'agent' | 'user'; text: string } | null>(null);
+  const [transcript, setTranscript] = useState<TranscriptItem[]>([]);
+  const [typedInput, setTypedInput] = useState('');
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [copiedSummary, setCopiedSummary] = useState(false);
+  const [micAvailable, setMicAvailable] = useState(true);
+
+  const [ticket, setTicket] = useState<{
+    id: string;
+    name: string;
+    phone: string;
+    reason: string;
+    slot: string;
+    urgent: boolean;
+    status: FrontDeskTicket['status'];
+  }>({
+    id: '',
+    name: '',
+    phone: '',
+    reason: '',
+    slot: '',
+    urgent: false,
+    status: 'in_progress',
+  });
+
+  const sessionIdRef = useRef<string>('');
+  const wsRef = useRef<WebSocket | null>(null);
+  const audioRef = useRef<VoiceAudioPipeline | null>(null);
+  const historyRef = useRef<Array<{ role: 'user' | 'model'; text: string }>>([]);
+  const soundOnRef = useRef(soundOn);
+  soundOnRef.current = soundOn;
+
+  const langRef = useRef(lang);
+  langRef.current = lang;
+
+  useEffect(() => {
+    if (!callActive) {
+      setStatusText(`Aditi at ${clinic.clinicName} is ready.`);
+    }
+  }, [clinic.clinicName, callActive]);
+
+  useEffect(() => {
+    if (!callActive) return;
+    const id = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [callActive]);
+
+  const appendLog = useCallback((who: 'agent' | 'user', text: string) => {
+    setCaption({ who, text });
+    setTranscript((prev) => [...prev, { id: `${Date.now()}-${Math.random()}`, who, text }]);
+    historyRef.current.push({ role: who === 'agent' ? 'model' : 'user', text });
+  }, []);
+
+  const speakBrowserTts = useCallback((text: string) => {
+    if (!soundOnRef.current || typeof window === 'undefined' || !window.speechSynthesis) return;
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    const code = LANG_COPY[langRef.current].code;
+    const voices = synth.getVoices();
+    const match =
+      voices.find((v) => v.lang.replace('_', '-').toLowerCase() === code.toLowerCase()) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith(code.slice(0, 2))) ||
+      (langRef.current === 'mr' ? voices.find((v) => v.lang.toLowerCase().startsWith('hi')) : undefined);
+    if (match) utter.voice = match;
+    utter.lang = match?.lang || code;
+    utter.onstart = () => setOrbMode('speaking');
+    utter.onend = () => setOrbMode('idle');
+    synth.speak(utter);
+  }, []);
+
+  const stopCall = useCallback(() => {
+    setCallActive(false);
+    setOrbMode('idle');
+    setStatusText('Call ended.');
+    if (wsRef.current) {
+      try {
+        wsRef.current.close();
+      } catch {
+        // Ignore
+      }
+      wsRef.current = null;
+    }
+    if (audioRef.current) {
+      audioRef.current.stopAll();
+      audioRef.current = null;
+    }
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopCall();
+    };
+  }, [stopCall]);
+
+  const startCall = async () => {
+    const sid = crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`;
+    sessionIdRef.current = sid;
+    historyRef.current = [];
+    setTranscript([]);
+    setElapsedSec(0);
+    setMicAvailable(true);
+    setTicket({
+      id: sid,
+      name: '',
+      phone: '',
+      reason: '',
+      slot: '',
+      urgent: false,
+      status: 'in_progress',
+    });
+    setCallActive(true);
+    setStep('reason');
+
+    const greeting = LANG_COPY[lang].greet(clinic.clinicName);
+    appendLog('agent', greeting);
+
+    if (!backendAvailable) {
+      setMicAvailable(false);
+      setStatusText('Tap a button below or type your answer.');
+      speakBrowserTts(greeting);
+      return;
+    }
+
+    setStatusText('Connecting to Aditi…');
+
+    const wsOrigin = apiBase
+      ? apiBase.replace(/^http/, 'ws')
+      : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
+    const params = new URLSearchParams({
+      lang,
+      clinicId: clinic.clinicId,
+      clinicName: clinic.clinicName,
+      clinicPhone: clinic.clinicPhone,
+      consultFee: clinic.consultFee,
+      address: clinic.address,
+      openHour: String(clinic.openHour),
+      closeHour: String(clinic.closeHour),
+    });
+    const ws = new WebSocket(`${wsOrigin}/ws/voice?${params.toString()}`);
+    wsRef.current = ws;
+
+    const audio = new VoiceAudioPipeline();
+    audioRef.current = audio;
+
+    ws.onmessage = (evt) => {
+      const msg = JSON.parse(evt.data) as {
+        type?: string;
+        data?: string;
+        text?: string;
+        message?: string;
+        ticket?: FrontDeskTicket;
+      };
+
+      if (msg.type === 'ready') {
+        setStatusText('Listening… speak naturally, tap a button, or type.');
+        setOrbMode('listening');
+      } else if (msg.type === 'audio' && msg.data) {
+        if (soundOnRef.current) {
+          setOrbMode('speaking');
+          audio.playPcm24kChunk(msg.data);
+        }
+      } else if (msg.type === 'interrupted') {
+        audio.interruptOutput();
+        setOrbMode('listening');
+      } else if (msg.type === 'input_transcript' && msg.text) {
+        appendLog('user', msg.text);
+      } else if (msg.type === 'output_transcript' && msg.text) {
+        appendLog('agent', msg.text);
+        setOrbMode('listening');
+      } else if (msg.type === 'ticket' && msg.ticket) {
+        const t = msg.ticket;
+        setTicket({
+          id: t.id,
+          name: t.patientName,
+          phone: t.mobile,
+          reason: t.reason,
+          slot: t.preferredSlot,
+          urgent: t.urgent,
+          status: t.status,
+        });
+        onTicketUpdated?.(t);
+      } else if (msg.type === 'urgent' && msg.message) {
+        appendLog('agent', msg.message);
+        if (msg.ticket) {
+          setTicket((prev) => ({
+            ...prev,
+            urgent: true,
+            status: 'escalated',
+            reason: msg.ticket?.reason || prev.reason,
+          }));
+          onTicketUpdated?.(msg.ticket);
+        }
+      } else if (msg.type === 'error') {
+        setStatusText('Tap a reply below or type your answer.');
+        setOrbMode('idle');
+      }
+    };
+
+    try {
+      await audio.startMic((b64) => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'audio', audio: b64 }));
+        }
+      });
+    } catch {
+      setMicAvailable(false);
+      setStatusText('Microphone is unavailable. Use the buttons or type below.');
+      speakBrowserTts(greeting);
+    }
+  };
+
+  const sendTurn = async (textToSend: string) => {
+    const clean = textToSend.trim();
+    if (!clean || !callActive) return;
+    setTypedInput('');
+    appendLog('user', clean);
+    setStatusText('Aditi is replying…');
+    setOrbMode('speaking');
+
+    if (!backendAvailable) {
+      const data = runStaticClinicTurn({
+        sessionId: sessionIdRef.current,
+        lang,
+        step,
+        userText: clean,
+        clinic,
+        currentTicket: {
+          name: ticket.name,
+          phone: ticket.phone,
+          reason: ticket.reason,
+          slotText: ticket.slot,
+        },
+      });
+      appendLog('agent', data.replyText);
+      speakBrowserTts(data.replyText);
+      setStep(data.step);
+      setTicket({
+        id: data.ticket.id,
+        name: data.ticket.patientName,
+        phone: data.ticket.mobile,
+        reason: data.ticket.reason,
+        slot: data.ticket.preferredSlot,
+        urgent: data.ticket.urgent,
+        status: data.ticket.status,
+      });
+      onTicketUpdated?.(data.ticket);
+      if (data.step === 'done' || data.step === 'handover') {
+        setStatusText(data.urgent ? 'Handed to clinic staff.' : 'Booking request ready.');
+        setOrbMode('idle');
+      } else {
+        setStatusText('Your turn — tap a button or type.');
+      }
+      return;
+    }
+
+    try {
+      const res = await fetch(`${apiBase}/api/voice/turn`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: sessionIdRef.current,
+          lang,
+          step,
+          userText: clean,
+          history: historyRef.current,
+          clinic,
+          currentTicket: {
+            name: ticket.name,
+            phone: ticket.phone,
+            reason: ticket.reason,
+            slotText: ticket.slot,
+          },
+        }),
+      });
+      const data = (await res.json()) as VoiceTurnResult;
+      if (!res.ok) {
+        setOrbMode('idle');
+        setStatusText('Could not reach Aditi just now. Please try again.');
+        return;
+      }
+
+      appendLog('agent', data.replyText);
+      speakBrowserTts(data.replyText);
+      setStep(data.step);
+
+      setTicket({
+        id: data.ticket.id,
+        name: data.ticket.patientName,
+        phone: data.ticket.mobile,
+        reason: data.ticket.reason,
+        slot: data.ticket.preferredSlot,
+        urgent: data.ticket.urgent,
+        status: data.ticket.status,
+      });
+      onTicketUpdated?.(data.ticket);
+
+      if (data.step === 'done' || data.step === 'handover') {
+        setStatusText(data.urgent ? 'Handed to clinic staff.' : 'Booking request ready.');
+        setOrbMode('idle');
+      } else {
+        setStatusText('Your turn — speak, tap a button, or type.');
+      }
+    } catch {
+      setOrbMode('idle');
+      setStatusText('Connection lost. Please try again.');
+    }
+  };
+
+  const formatTimer = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m < 10 ? '0' : ''}${m}:${s < 10 ? '0' : ''}${s}`;
+  };
+
+  const summaryString = [
+    `Hello ${clinic.clinicName}, request received via Aditi (AI receptionist).`,
+    ticket.urgent ? 'URGENT: patient mentioned severe symptoms. Please call back immediately.' : null,
+    ticket.name ? `Patient: ${ticket.name}` : null,
+    ticket.phone ? `Mobile: +91 ${ticket.phone}` : null,
+    ticket.reason ? `Reason: ${ticket.reason}` : null,
+    ticket.slot ? `Preferred slot: ${ticket.slot}` : null,
+    `Language: ${LANG_COPY[lang].label}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const chips =
+    !callActive
+      ? []
+      : step === 'reason'
+        ? LANG_COPY[lang].reasons
+        : step === 'slot'
+          ? LANG_COPY[lang].slots
+          : step === 'confirm'
+            ? [LANG_COPY[lang].yes, LANG_COPY[lang].no]
+            : [];
+
+  return (
+    <div className="space-y-8">
+      {/* Clean Clinic-Focused Hero */}
+      <div className="border-b border-white/10 pb-6">
+        <p className="text-sm text-[#3CC9B8] font-medium mb-2">
+          {clinic.clinicName} · {clinic.address} · {clinic.consultFee} consultation
+        </p>
+        <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-white [text-wrap:balance] leading-[1.08] max-w-3xl">
+          Meet Aditi, the receptionist who never misses a patient.
+        </h1>
+        <p className="text-[#9FB1C4] mt-3 text-base sm:text-lg max-w-2xl">
+          She answers in Marathi, Hindi, or English, takes the appointment booking, and hands your front desk a ready ticket.
+        </p>
+        <div className="flex flex-wrap gap-x-6 gap-y-2 mt-4 text-sm text-[#EAF0F6]">
+          <span>Marathi, Hindi & English</span>
+          <span className="text-[#7F93A8]" aria-hidden="true">·</span>
+          <span>Severe pain goes straight to staff</span>
+          <span className="text-[#7F93A8]" aria-hidden="true">·</span>
+          <span>No medical advice, ever</span>
+        </div>
+      </div>
+
+      {/* Main 2-column Voice Device + Paper Front Desk Ticket */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        {/* Left: Voice Receptionist */}
+        <section
+          aria-label="Talk to Aditi"
+          className="lg:col-span-7 rounded-2xl bg-[#101C2E] border border-white/10 p-6 flex flex-col justify-between"
+        >
+          <div>
+            {/* Device top bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/10">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-[#22A699] text-[#04201D] font-display font-bold grid place-items-center shrink-0">
+                  A
+                </div>
+                <div>
+                  <div className="font-semibold text-white leading-tight">Aditi</div>
+                  <div className="text-xs text-[#9FB1C4]">{clinic.clinicName} · AI receptionist</div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2 text-xs font-mono text-[#EAF0F6] tabular-nums">
+                  {callActive && (
+                    <span className="w-2 h-2 rounded-full bg-[#E5566B] animate-pulse" aria-hidden="true" />
+                  )}
+                  <span>{callActive ? formatTimer(elapsedSec) : 'Ready'}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSoundOn((v) => !v)}
+                  aria-label={soundOn ? 'Turn sound off' : 'Turn sound on'}
+                  className="p-2 rounded-lg border border-white/10 text-[#9FB1C4] hover:text-white hover:bg-white/5 transition-colors"
+                >
+                  {soundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            {/* Language Selector */}
+            <div className="flex justify-center mt-4">
+              <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#09111E] border border-white/10" role="group" aria-label="Language">
+                {(['en', 'hi', 'mr'] as LanguageCode[]).map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    disabled={callActive}
+                    onClick={() => setLang(code)}
+                    aria-pressed={lang === code}
+                    className={`px-4 py-1.5 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      lang === code
+                        ? 'bg-white text-[#0E1B2C]'
+                        : 'text-[#9FB1C4] hover:text-white disabled:opacity-50'
+                    }`}
+                  >
+                    {LANG_COPY[code].label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Liquid Orb + Status */}
+            <div className="py-4">
+              <LiquidOrb mode={orbMode} size={200} />
+              <p className="text-center text-sm text-[#9FB1C4] mt-2" aria-live="polite">
+                {statusText}
+              </p>
+            </div>
+
+            {/* Live Caption */}
+            <div className="min-h-[84px] text-center px-3" aria-live="polite">
+              {caption ? (
+                <>
+                  <div className="text-xs font-semibold text-[#F5B83D]">
+                    {caption.who === 'agent' ? 'Aditi' : 'You'}
+                  </div>
+                  <p className="text-lg text-white mt-1 leading-relaxed">{caption.text}</p>
+                </>
+              ) : (
+                <p className="text-sm text-[#7F93A8] mt-4">
+                  Press Start call and speak like a patient would. Captions appear here.
+                </p>
+              )}
+            </div>
+
+            {/* Quick Reply Chips */}
+            {chips.length > 0 && (
+              <div className="flex flex-wrap justify-center gap-2 mt-4">
+                {chips.map((label) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => void sendTurn(label)}
+                    className="px-3.5 py-2 text-xs sm:text-sm rounded-lg border border-[#3CC9B8]/40 bg-[#22A699]/10 text-[#EAF0F6] hover:bg-[#22A699]/25 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Dial & Text Input Footer */}
+          <div className="mt-6 pt-4 border-t border-white/10 space-y-4">
+            <div className="flex justify-center items-center gap-5">
+              {!callActive ? (
+                <button
+                  type="button"
+                  onClick={() => void startCall()}
+                  className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-xl bg-[#2EBE7A] hover:bg-[#25A76A] text-[#04201D] font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Phone className="w-4 h-4" />
+                  <span>{transcript.length > 0 ? 'Call again' : 'Start call'}</span>
+                </button>
+              ) : (
+                <>
+                  {micAvailable && (
+                    <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F5B83D]/15 border border-[#F5B83D]/40 text-[#F5B83D] text-xs font-medium">
+                      <Mic className="w-4 h-4" />
+                      <span>Microphone on</span>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={stopCall}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#E5566B] hover:bg-[#D14257] text-white font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <PhoneOff className="w-4 h-4" />
+                    <span>End call</span>
+                  </button>
+                </>
+              )}
+            </div>
+
+            {callActive && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void sendTurn(typedInput);
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={typedInput}
+                  onChange={(e) => setTypedInput(e.target.value)}
+                  placeholder="Or type your answer in English, हिंदी, or मराठी…"
+                  aria-label="Type your answer"
+                  className="flex-1 min-w-0 rounded-xl bg-white/5 border border-white/10 px-4 py-2.5 text-sm text-white placeholder-[#7F93A8] focus:outline-none focus:border-[#22A699]"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white text-[#0E1B2C] font-semibold text-sm hover:bg-[#EAF0F6] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>Send</span>
+                </button>
+              </form>
+            )}
+
+            <p className="text-center text-xs text-[#7F93A8]">
+              By starting a call you agree that the clinic receives your name, mobile number, and reason for visit.
+            </p>
+
+            {transcript.length > 0 && (
+              <details className="text-xs text-[#9FB1C4]">
+                <summary className="cursor-pointer hover:text-white select-none">
+                  Full transcript ({transcript.length})
+                </summary>
+                <div className="mt-2 max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                  {transcript.map((item) => (
+                    <div key={item.id}>
+                      <span className="font-semibold text-white">
+                        {item.who === 'agent' ? 'Aditi: ' : 'You: '}
+                      </span>
+                      <span>{item.text}</span>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
+          </div>
+        </section>
+
+        {/* Right: High-Contrast Front Desk Ticket */}
+        <aside
+          aria-label="Front desk ticket"
+          className="lg:col-span-5 rounded-2xl bg-[#F7F9FB] text-[#0E1B2C] p-6 flex flex-col justify-between border border-[#D6DFE8]"
+        >
+          <div>
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#D6DFE8]">
+              <div>
+                <h2 className="text-lg font-bold tracking-tight text-[#0E1B2C]">Front desk ticket</h2>
+                <p className="text-xs text-[#5B6B7C] mt-0.5">
+                  Created while the patient talks. Try asking Aditi about fees, timings, or address too.
+                </p>
+              </div>
+              <span
+                className={`text-xs font-semibold whitespace-nowrap shrink-0 ${
+                  ticket.urgent
+                    ? 'text-rose-700'
+                    : ticket.status === 'confirmed'
+                      ? 'text-emerald-700'
+                      : 'text-[#5B6B7C]'
+                }`}
+              >
+                {ticket.urgent
+                  ? 'Urgent handover'
+                  : ticket.status === 'confirmed'
+                    ? 'Confirmed'
+                    : callActive
+                      ? 'Call in progress'
+                      : 'Waiting for call'}
+              </span>
+            </div>
+
+            <dl className="divide-y divide-[#D6DFE8] mt-2 text-sm">
+              <div className="py-3 grid grid-cols-3 gap-2">
+                <dt className="text-[#5B6B7C]">Patient</dt>
+                <dd className={`col-span-2 font-semibold ${ticket.name ? 'text-[#0E1B2C]' : 'text-[#8A98A7] italic font-normal'}`}>
+                  {ticket.name || 'Waiting…'}
+                </dd>
+              </div>
+              <div className="py-3 grid grid-cols-3 gap-2">
+                <dt className="text-[#5B6B7C]">Mobile</dt>
+                <dd className={`col-span-2 font-mono ${ticket.phone ? 'text-[#0E1B2C] font-semibold' : 'text-[#8A98A7] italic font-sans'}`}>
+                  {ticket.phone ? `+91 ${ticket.phone}` : 'Waiting…'}
+                </dd>
+              </div>
+              <div className="py-3 grid grid-cols-3 gap-2">
+                <dt className="text-[#5B6B7C]">Reason</dt>
+                <dd className={`col-span-2 font-semibold ${ticket.reason ? 'text-[#0E1B2C]' : 'text-[#8A98A7] italic font-normal'}`}>
+                  {ticket.reason || 'Waiting…'}
+                </dd>
+              </div>
+              <div className="py-3 grid grid-cols-3 gap-2">
+                <dt className="text-[#5B6B7C]">Preferred slot</dt>
+                <dd className={`col-span-2 font-semibold ${ticket.slot ? 'text-[#0E1B2C]' : 'text-[#8A98A7] italic font-normal'}`}>
+                  {ticket.slot || 'Waiting…'}
+                </dd>
+              </div>
+              <div className="py-3 grid grid-cols-3 gap-2">
+                <dt className="text-[#5B6B7C]">Safety</dt>
+                <dd className={`col-span-2 font-medium ${ticket.urgent ? 'text-rose-700 font-semibold flex items-center gap-1.5' : 'text-[#0E1B2C]'}`}>
+                  {ticket.urgent && <ShieldAlert className="w-4 h-4 shrink-0" />}
+                  <span>
+                    {ticket.urgent
+                      ? 'Urgent symptoms heard. Handed straight to staff.'
+                      : 'No medical advice is ever given.'}
+                  </span>
+                </dd>
+              </div>
+            </dl>
+          </div>
+
+          <div className="mt-6 pt-4 border-t border-[#D6DFE8] space-y-3">
+            <p className="text-xs text-[#5B6B7C]">
+              Severe pain, bleeding, swelling, or fever goes straight to your front desk staff.
+            </p>
+            <div className="flex flex-wrap gap-2.5">
+              <a
+                href={`https://wa.me/${clinic.clinicWhatsApp}?text=${encodeURIComponent(summaryString)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-4 py-2.5 rounded-xl bg-[#0E1B2C] hover:bg-[#1B2F4A] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              >
+                Preview WhatsApp message
+              </a>
+              {ticket.urgent && (
+                <a
+                  href={`tel:${clinic.clinicPhone.replace(/[^\d+]/g, '')}`}
+                  className="px-4 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                >
+                  Call {clinic.clinicPhone}
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (navigator.clipboard) {
+                    void navigator.clipboard.writeText(summaryString);
+                    setCopiedSummary(true);
+                    setTimeout(() => setCopiedSummary(false), 1800);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#E3E9EF] hover:bg-[#D6DFE8] text-[#0E1B2C] text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{copiedSummary ? 'Copied' : 'Copy summary'}</span>
+              </button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}

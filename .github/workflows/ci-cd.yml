@@ -1,0 +1,71 @@
+name: Aditi Voice AI Platform CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  test-and-verify:
+    name: Typecheck, Automated Tests & Production Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript static check
+        run: npm run lint
+
+      - name: Run automated test suite
+        run: npm test
+
+      - name: Production bundle build
+        run: npm run build
+
+  deploy-aws:
+    name: Deploy Container & AWS Lambda Stack
+    needs: test-and-verify
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Setup AWS SAM CLI
+        uses: aws-actions/setup-sam@v2
+
+      - name: Build and Deploy Serverless Lambda Stack
+        run: |
+          sam build --template-file infra/aws/template.yaml
+          sam deploy --no-confirm-changeset --no-fail-on-empty-changeset \
+            --stack-name aditi-voice-ai-prod \
+            --capabilities CAPABILITY_IAM \
+            --parameter-overrides WebhookSigningSecret=${{ secrets.WEBHOOK_SIGNING_SECRET }}
+
+      - name: Build & Push Docker Image to Amazon ECR
+        env:
+          ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }}
+        run: |
+          aws ecr get-login-password --region ap-south-1 | docker login --username AWS --password-stdin $ECR_REGISTRY
+          docker build -t $ECR_REGISTRY/aditi-voice-ai:${{ github.sha }} .
+          docker push $ECR_REGISTRY/aditi-voice-ai:${{ github.sha }}

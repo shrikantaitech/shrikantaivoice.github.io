@@ -1,0 +1,6 @@
+{
+  "name": "Aditi Voice AI Platform | ShrikantAI Innovation",
+  "description": "Enterprise multi-language Voice AI clinical receptionist platform with sub-200ms Gemini Live WebSocket streaming, AES-256-GCM encryption, OAuth 2.0 JWT auth, AWS Lambda serverless integration, and real-time analytics.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

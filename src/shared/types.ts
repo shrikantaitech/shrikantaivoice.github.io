@@ -1,0 +1,114 @@
+export type LanguageCode = 'en' | 'hi' | 'mr';
+
+export type ReceptionistStep = 'idle' | 'reason' | 'name' | 'phone' | 'slot' | 'confirm' | 'handover' | 'done';
+
+export interface ClinicConfig {
+  clinicId: string;
+  clinicName: string;
+  clinicWhatsApp: string;
+  clinicPhone: string;
+  consultFee: string;
+  address: string;
+  openHour: number;
+  closeHour: number;
+  leadWebhookUrl?: string;
+}
+
+export interface PreferredSlot {
+  day: 'today' | 'tomorrow' | 'dayafter';
+  hour: number;
+  minute: number;
+  displayText: string;
+}
+
+export interface EncryptedEnvelope {
+  alg: 'AES-256-GCM';
+  iv: string;
+  tag: string;
+  ciphertext: string;
+  keyVersion: string;
+}
+
+export interface FrontDeskTicket {
+  id: string;
+  clinicId: string;
+  clinicName: string;
+  language: LanguageCode;
+  patientName: string;
+  mobile: string;
+  reason: string;
+  preferredSlot: string;
+  urgent: boolean;
+  status: 'in_progress' | 'confirmed' | 'escalated' | 'dispatched';
+  deliveryChannel: 'aws_lambda' | 'webhook' | 'in_app';
+  latencyMs: number;
+  encryptedPii?: EncryptedEnvelope;
+  piiMasked?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TelemetryLogEntry {
+  id: string;
+  timestamp: string;
+  sessionId: string;
+  eventType: 'ws_connect' | 'ws_disconnect' | 'voice_turn' | 'ticket_upsert' | 'triage_escalation' | 'oauth_token' | 'lambda_dispatch' | 'error';
+  language: LanguageCode;
+  latencyMs: number;
+  ttfbMs?: number;
+  statusCode: number;
+  message: string;
+  encrypted: boolean;
+}
+
+export interface AnalyticsSnapshot {
+  activeStreams: number;
+  peakStreams: number;
+  totalSessions: number;
+  totalTurns: number;
+  p50LatencyMs: number;
+  p95LatencyMs: number;
+  avgTtfbMs: number;
+  sub200msRatePct: number;
+  urgentEscalations: number;
+  confirmedBookings: number;
+  languageBreakdown: Record<LanguageCode, number>;
+  recentLatencySeries: Array<{ ts: string; latencyMs: number; ttfbMs: number }>;
+}
+
+export interface AuthUser {
+  sub: string;
+  email: string;
+  name: string;
+  role: 'clinic_admin' | 'operator';
+  clinicId: string;
+  scopes: string[];
+  authMethod: 'oauth2_pkce' | 'admin_passcode';
+}
+
+export interface OAuthSessionState {
+  authenticated: boolean;
+  adminClaimed: boolean;
+  envPasscodeConfigured: boolean;
+  externalIdpConfigured: boolean;
+  user: AuthUser | null;
+  accessToken: string | null;
+  expiresAt: number | null;
+}
+
+export interface VoiceTurnResult {
+  replyText: string;
+  step: ReceptionistStep;
+  urgent: boolean;
+  extracted: {
+    name?: string;
+    phone?: string;
+    reason?: string;
+    slotText?: string;
+    confirmed?: boolean;
+  };
+  latencyMs: number;
+  ttfbMs: number;
+  engine: 'gemini-3.8-live' | 'gemini-4-hydrogen' | 'safety-guardrail';
+  ticket: FrontDeskTicket;
+}

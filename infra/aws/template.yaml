@@ -1,0 +1,99 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Aditi Voice AI Platform - Serverless AWS Lambda, KMS, DynamoDB & WebSocket Stack
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: production
+  WebhookSigningSecret:
+    Type: String
+    NoEcho: true
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Timeout: 10
+    MemorySize: 512
+    Architectures:
+      - arm64
+
+Resources:
+  PiiKmsKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: KMS Customer Managed Key for Aditi clinic PII encryption
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+
+  TicketsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub aditi-tickets-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+        SSEType: KMS
+        KMSMasterKeyId: !Ref PiiKmsKey
+      AttributeDefinitions:
+        - AttributeName: ticketId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: ticketId
+          KeyType: HASH
+
+  LeadWebhookApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref EnvironmentName
+
+  LeadWebhookFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda/
+      Handler: leadWebhookHandler.handler
+      Environment:
+        Variables:
+          TICKETS_TABLE: !Ref TicketsTable
+          KMS_KEY_ID: !Ref PiiKmsKey
+          WEBHOOK_SIGNING_SECRET: !Ref WebhookSigningSecret
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TicketsTable
+        - KMSDecryptPolicy:
+            KeyId: !Ref PiiKmsKey
+      Events:
+        TicketPost:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref LeadWebhookApi
+            Path: /tickets/dispatch
+            Method: POST
+
+  WsApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub aditi-ws-${EnvironmentName}
+      ProtocolType: WEBSOCKET
+      RouteSelectionExpression: $request.body.action
+
+  WsSessionFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambda/
+      Handler: wsSessionHandler.handler
+
+Outputs:
+  LeadWebhookEndpoint:
+    Description: HTTPS endpoint for Express -> AWS Lambda ticket dispatch
+    Value: !Sub https://${LeadWebhookApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}/tickets/dispatch
+  WebSocketEndpoint:
+    Description: WSS endpoint for API Gateway WebSocket Lambda
+    Value: !Sub wss://${WsApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}

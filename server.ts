@@ -1,0 +1,531 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import dotenv from 'dotenv';
+import express from 'express';
+import { createServer as createViteServer } from 'vite';
+import type { AuthUser, ClinicConfig, LanguageCode, ReceptionistStep } from './src/shared/types.ts';
+import {
+  claimFirstAdmin,
+  consumeAuthorizationCode,
+  consumeRefreshToken,
+  isAdminClaimed,
+  isEnvPasscodeConfigured,
+  issueAuthorizationCode,
+  issueRefreshToken,
+  requireAuth,
+  signAccessJwt,
+  verifyAccessJwt,
+  verifyAdminCredentials,
+  type AuthenticatedRequest,
+} from './server/auth.ts';
+import {
+  detectUrgency,
+  extractIndianMobile,
+  getUrgentHandoverMessage,
+  parsePreferredSlot,
+} from './server/clinicNlp.ts';
+import { signWebhookPayload } from './server/crypto.ts';
+import { runFastVoiceTurn } from './server/geminiClient.ts';
+import {
+  appendTelemetryLog,
+  getAnalyticsSnapshot,
+  getTicketById,
+  listLogs,
+  listTickets,
+  recordTurnTelemetry,
+  upsertTicket,
+} from './server/store.ts';
+import { attachWebSocketHub, broadcastTelemetry, broadcastTicketUpdate } from './server/wsHub.ts';
+
+dotenv.config();
+
+const PORT = 3000;
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '1mb' }));
+
+// Validate outbound webhook URLs to prevent SSRF against internal/metadata addresses
+function validateExternalWebhookUrl(rawUrl: string): URL {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Webhook URL must use HTTPS.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const blocked =
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === '169.254.169.254' ||
+    host.startsWith('10.') ||
+    host.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+  if (blocked) {
+    throw new Error('Private or link-local webhook destinations are not permitted.');
+  }
+  return parsed;
+}
+
+/* ==================== HEALTH & STATUS ==================== */
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    service: 'aditi-voice-ai-platform',
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
+    encryption: 'AES-256-GCM',
+    authProtocol: 'OAuth 2.0 PKCE + JWT HS256',
+    uptimeSec: Math.round(process.uptime()),
+  });
+});
+
+/* ==================== OAUTH 2.0 PKCE + JWT AUTHENTICATION ==================== */
+app.get('/api/auth/status', async (req, res) => {
+  const header = req.headers.authorization;
+  const token = header?.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  const user = token ? await verifyAccessJwt(token) : null;
+  res.json({
+    authenticated: Boolean(user),
+    adminClaimed: isAdminClaimed(),
+    envPasscodeConfigured: isEnvPasscodeConfigured(),
+    externalIdpConfigured: Boolean(process.env.OAUTH_ISSUER_URL?.trim()),
+    user,
+  });
+});
+
+// First-run clinic admin bootstrap when ADMIN_PASSCODE secret is not yet configured
+app.post('/api/auth/claim-admin', async (req, res) => {
+  if (isAdminClaimed()) {
+    res.status(409).json({ error: 'already_claimed', message: 'Admin account has already been claimed.' });
+    return;
+  }
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!email.includes('@') || password.length < 8) {
+    res.status(400).json({ error: 'invalid_input', message: 'Provide a valid email and an 8+ character passcode.' });
+    return;
+  }
+  const claimed = claimFirstAdmin(email, password);
+  if (!claimed) {
+    res.status(409).json({ error: 'already_claimed', message: 'Admin account already claimed.' });
+    return;
+  }
+  const user: AuthUser = {
+    sub: `admin:${email}`,
+    email,
+    name: 'Clinic Administrator',
+    role: 'clinic_admin',
+    clinicId: 'smile-dental-pune',
+    scopes: ['tickets:read', 'tickets:decrypt', 'analytics:read', 'lambda:dispatch'],
+    authMethod: 'admin_passcode',
+  };
+  const access = await signAccessJwt(user);
+  const refreshToken = issueRefreshToken(user);
+
+  const log = appendTelemetryLog({
+    sessionId: 'auth',
+    eventType: 'oauth_token',
+    language: 'en',
+    latencyMs: 12,
+    statusCode: 201,
+    message: `First-run clinic admin claimed and JWT issued for ${email}`,
+    encrypted: true,
+  });
+  broadcastTelemetry('log:new', log);
+
+  res.status(201).json({
+    access_token: access.token,
+    refresh_token: refreshToken,
+    token_type: 'Bearer',
+    expires_at: access.expiresAt,
+    user,
+  });
+});
+
+// OAuth 2.0 Authorization Endpoint (PKCE S256)
+app.post('/api/auth/oauth/authorize', (req, res) => {
+  const { clientId, redirectUri, codeChallenge, codeChallengeMethod, scope, password, clinicId } = req.body ?? {};
+  if (
+    typeof clientId !== 'string' ||
+    typeof redirectUri !== 'string' ||
+    typeof codeChallenge !== 'string' ||
+    codeChallengeMethod !== 'S256'
+  ) {
+    res.status(400).json({ error: 'invalid_request', message: 'Missing required PKCE S256 OAuth 2.0 parameters.' });
+    return;
+  }
+
+  if (!isAdminClaimed()) {
+    res.status(403).json({
+      error: 'admin_unclaimed',
+      message: 'Claim the clinic admin account first before issuing OAuth tokens.',
+    });
+    return;
+  }
+
+  const check = verifyAdminCredentials(typeof password === 'string' ? password : '');
+  if (!check.valid) {
+    res.status(401).json({ error: 'access_denied', message: 'Invalid clinic administrator credentials.' });
+    return;
+  }
+
+  const user: AuthUser = {
+    sub: `oauth:${check.email}`,
+    email: check.email,
+    name: 'Clinic Administrator',
+    role: 'clinic_admin',
+    clinicId: typeof clinicId === 'string' && clinicId.trim() ? clinicId.trim().slice(0, 60) : 'smile-dental-pune',
+    scopes: typeof scope === 'string' ? scope.split(/\s+/).filter(Boolean) : ['tickets:read', 'tickets:decrypt', 'analytics:read', 'lambda:dispatch'],
+    authMethod: 'oauth2_pkce',
+  };
+
+  const code = issueAuthorizationCode({
+    clientId,
+    redirectUri,
+    codeChallenge,
+    codeChallengeMethod: 'S256',
+    scope: user.scopes.join(' '),
+    user,
+  });
+
+  res.json({ code, state: req.body?.state ?? '' });
+});
+
+// OAuth 2.0 Token Exchange Endpoint (Authorization Code + PKCE verifier OR Refresh Token)
+app.post('/api/auth/oauth/token', async (req, res) => {
+  const grantType = req.body?.grant_type;
+  const t0 = performance.now();
+
+  if (grantType === 'authorization_code') {
+    const { code, client_id, redirect_uri, code_verifier } = req.body ?? {};
+    const user = consumeAuthorizationCode({
+      code: String(code ?? ''),
+      clientId: String(client_id ?? ''),
+      redirectUri: String(redirect_uri ?? ''),
+      codeVerifier: String(code_verifier ?? ''),
+    });
+    if (!user) {
+      res.status(400).json({ error: 'invalid_grant', message: 'Invalid authorization code or PKCE code_verifier.' });
+      return;
+    }
+    const access = await signAccessJwt(user);
+    const refreshToken = issueRefreshToken(user);
+    const latencyMs = Math.round(performance.now() - t0);
+
+    const log = appendTelemetryLog({
+      sessionId: 'oauth2',
+      eventType: 'oauth_token',
+      language: 'en',
+      latencyMs,
+      statusCode: 200,
+      message: `OAuth 2.0 PKCE token exchanged -> JWT issued (${user.email})`,
+      encrypted: true,
+    });
+    broadcastTelemetry('log:new', log);
+
+    res.json({
+      access_token: access.token,
+      refresh_token: refreshToken,
+      token_type: 'Bearer',
+      expires_in: 900,
+      expires_at: access.expiresAt,
+      scope: user.scopes.join(' '),
+      user,
+    });
+    return;
+  }
+
+  if (grantType === 'refresh_token') {
+    const user = consumeRefreshToken(String(req.body?.refresh_token ?? ''));
+    if (!user) {
+      res.status(401).json({ error: 'invalid_grant', message: 'Refresh token invalid or expired.' });
+      return;
+    }
+    const access = await signAccessJwt(user);
+    const nextRefresh = issueRefreshToken(user);
+    res.json({
+      access_token: access.token,
+      refresh_token: nextRefresh,
+      token_type: 'Bearer',
+      expires_in: 900,
+      expires_at: access.expiresAt,
+      user,
+    });
+    return;
+  }
+
+  res.status(400).json({ error: 'unsupported_grant_type' });
+});
+
+/* ==================== VOICE AI TURN API (GEMINI 4 HYDROGEN) ==================== */
+app.post('/api/voice/turn', async (req, res) => {
+  const t0 = performance.now();
+  try {
+    const body = req.body ?? {};
+    const sessionId = typeof body.sessionId === 'string' && body.sessionId ? body.sessionId : crypto.randomUUID();
+    const lang: LanguageCode = body.lang === 'hi' || body.lang === 'mr' ? body.lang : 'en';
+    const step: ReceptionistStep = body.step || 'reason';
+    const userText = typeof body.userText === 'string' ? body.userText.trim() : '';
+    const history = Array.isArray(body.history) ? body.history.slice(-10) : [];
+    const currentTicket = body.currentTicket ?? {};
+    const clinic: ClinicConfig = {
+      clinicId: String(body.clinic?.clinicId || 'smile-dental-pune').slice(0, 60),
+      clinicName: String(body.clinic?.clinicName || 'Smile Dental Care').slice(0, 60),
+      clinicWhatsApp: String(body.clinic?.clinicWhatsApp || '917066100748').slice(0, 20),
+      clinicPhone: String(body.clinic?.clinicPhone || '+91 70661 00748').slice(0, 24),
+      consultFee: String(body.clinic?.consultFee || '₹300').slice(0, 20),
+      address: String(body.clinic?.address || 'Kothrud, Pune').slice(0, 80),
+      openHour: Number(body.clinic?.openHour || 10),
+      closeHour: Number(body.clinic?.closeHour || 20),
+    };
+
+    if (!userText) {
+      res.status(400).json({ error: 'empty_input', message: 'Provide userText.' });
+      return;
+    }
+
+    // Sub-5ms deterministic safety guardrail check before calling LLM
+    if (detectUrgency(userText)) {
+      const latencyMs = Math.max(2, Math.round(performance.now() - t0));
+      const replyText = getUrgentHandoverMessage(lang, clinic);
+      const ticket = upsertTicket({
+        id: sessionId,
+        clinicId: clinic.clinicId,
+        clinicName: clinic.clinicName,
+        language: lang,
+        patientName: currentTicket.name,
+        mobile: currentTicket.phone,
+        reason: currentTicket.reason || userText.slice(0, 120),
+        preferredSlot: currentTicket.slotText,
+        urgent: true,
+        status: 'escalated',
+        latencyMs,
+      });
+
+      const escLog = appendTelemetryLog({
+        sessionId,
+        eventType: 'triage_escalation',
+        language: lang,
+        latencyMs,
+        ttfbMs: latencyMs,
+        statusCode: 200,
+        message: `Deterministic clinical guardrail triggered urgent staff handover in ${latencyMs}ms`,
+        encrypted: true,
+      });
+      broadcastTicketUpdate(ticket);
+      broadcastTelemetry('log:new', escLog);
+      broadcastTelemetry('analytics:update', getAnalyticsSnapshot());
+
+      res.json({
+        replyText,
+        step: 'handover',
+        urgent: true,
+        extracted: { reason: ticket.reason },
+        latencyMs,
+        ttfbMs: latencyMs,
+        engine: 'safety-guardrail',
+        ticket,
+      });
+      return;
+    }
+
+    const aiResult = await runFastVoiceTurn({
+      clinic,
+      lang,
+      step,
+      history,
+      userText,
+      currentTicket,
+    });
+
+    // Deterministic phone & slot validation assist
+    const parsedPhone = extractIndianMobile(aiResult.extracted.phone || userText);
+    const parsedSlot = aiResult.extracted.slotText
+      ? parsePreferredSlot(aiResult.extracted.slotText, clinic.openHour, clinic.closeHour)
+      : step === 'slot'
+        ? parsePreferredSlot(userText, clinic.openHour, clinic.closeHour)
+        : null;
+
+    const finalPhone = parsedPhone ?? currentTicket.phone;
+    const finalSlot = parsedSlot?.displayText ?? aiResult.extracted.slotText ?? currentTicket.slotText;
+    const finalName = aiResult.extracted.name ?? currentTicket.name;
+    const finalReason = aiResult.extracted.reason ?? currentTicket.reason;
+
+    const ticket = upsertTicket({
+      id: sessionId,
+      clinicId: clinic.clinicId,
+      clinicName: clinic.clinicName,
+      language: lang,
+      patientName: finalName,
+      mobile: finalPhone,
+      reason: finalReason,
+      preferredSlot: finalSlot,
+      urgent: aiResult.urgent,
+      status: aiResult.urgent ? 'escalated' : aiResult.extracted.confirmed || aiResult.nextStep === 'done' ? 'confirmed' : 'in_progress',
+      latencyMs: aiResult.latencyMs,
+    });
+
+    const turnLog = recordTurnTelemetry({
+      sessionId,
+      language: lang,
+      latencyMs: aiResult.latencyMs,
+      ttfbMs: aiResult.ttfbMs,
+      message: `Gemini 4 Hydrogen (${lang}) responded · TTFB ${aiResult.ttfbMs}ms · Total ${aiResult.latencyMs}ms`,
+    });
+    broadcastTicketUpdate(ticket);
+    broadcastTelemetry('log:new', turnLog);
+    broadcastTelemetry('analytics:update', getAnalyticsSnapshot());
+
+    res.json({
+      replyText: aiResult.replyText,
+      step: aiResult.nextStep,
+      urgent: aiResult.urgent,
+      extracted: {
+        name: finalName,
+        phone: finalPhone,
+        reason: finalReason,
+        slotText: finalSlot,
+        confirmed: aiResult.extracted.confirmed,
+      },
+      latencyMs: aiResult.latencyMs,
+      ttfbMs: aiResult.ttfbMs,
+      engine: 'gemini-4-hydrogen',
+      ticket,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Voice AI processing error';
+    const errLog = appendTelemetryLog({
+      sessionId: 'api-voice',
+      eventType: 'error',
+      language: 'en',
+      latencyMs: Math.round(performance.now() - t0),
+      statusCode: 500,
+      message,
+      encrypted: false,
+    });
+    broadcastTelemetry('log:new', errLog);
+    res.status(500).json({ error: 'gemini_error', message });
+  }
+});
+
+/* ==================== PROTECTED TELEMETRY, TICKETS & AWS LAMBDA DISPATCH ==================== */
+app.get('/api/analytics', (_req, res) => {
+  res.json(getAnalyticsSnapshot());
+});
+
+app.get('/api/logs', (req, res) => {
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit || 50)));
+  res.json({ logs: listLogs(limit) });
+});
+
+// Returns masked PII by default; requires valid JWT Bearer token with tickets:decrypt to reveal plaintext
+app.get('/api/tickets', async (req, res) => {
+  const header = req.headers.authorization;
+  const token = header?.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  const user = token ? await verifyAccessJwt(token) : null;
+  const reveal = req.query.reveal === 'true' && Boolean(user && (user.role === 'clinic_admin' || user.scopes.includes('tickets:decrypt')));
+  res.json({
+    authorizedForPlaintext: Boolean(user),
+    tickets: listTickets(reveal),
+  });
+});
+
+app.post('/api/integrations/lambda/dispatch', requireAuth('lambda:dispatch'), async (req: AuthenticatedRequest, res) => {
+  const t0 = performance.now();
+  const ticketId = typeof req.body?.ticketId === 'string' ? req.body.ticketId : '';
+  const customWebhook = typeof req.body?.webhookUrl === 'string' ? req.body.webhookUrl.trim() : '';
+  const ticket = getTicketById(ticketId);
+  if (!ticket) {
+    res.status(404).json({ error: 'not_found', message: 'Ticket not found.' });
+    return;
+  }
+
+  const targetUrlStr = customWebhook || process.env.AWS_LAMBDA_WEBHOOK_URL?.trim() || '';
+  if (!targetUrlStr) {
+    res.status(400).json({
+      error: 'lambda_unconfigured',
+      message: 'Configure AWS_LAMBDA_WEBHOOK_URL in Secrets or provide a valid HTTPS API Gateway URL to dispatch externally.',
+    });
+    return;
+  }
+
+  try {
+    const validatedUrl = validateExternalWebhookUrl(targetUrlStr);
+    const payloadJson = JSON.stringify({
+      event: 'aditi.ticket.dispatched',
+      clinicId: ticket.clinicId,
+      ticketId: ticket.id,
+      urgent: ticket.urgent,
+      language: ticket.language,
+      encryptedEnvelope: ticket.encryptedPii,
+      dispatchedBy: req.authUser?.email,
+      dispatchedAt: new Date().toISOString(),
+    });
+    const sig = signWebhookPayload(payloadJson, process.env.AWS_LAMBDA_API_KEY || 'aditi-hmac-signing-key');
+
+    const upstream = await fetch(validatedUrl.toString(), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-ShrikantAI-Signature': sig,
+        ...(process.env.AWS_LAMBDA_API_KEY ? { 'x-api-key': process.env.AWS_LAMBDA_API_KEY } : {}),
+      },
+      body: payloadJson,
+    });
+
+    const latencyMs = Math.round(performance.now() - t0);
+    const updated = upsertTicket({
+      id: ticket.id,
+      clinicId: ticket.clinicId,
+      clinicName: ticket.clinicName,
+      language: ticket.language,
+      status: 'dispatched',
+      deliveryChannel: 'aws_lambda',
+      latencyMs,
+    });
+    broadcastTicketUpdate(updated);
+
+    const log = appendTelemetryLog({
+      sessionId: ticket.id,
+      eventType: 'lambda_dispatch',
+      language: ticket.language,
+      latencyMs,
+      statusCode: upstream.status,
+      message: `Dispatched encrypted ticket to AWS Lambda (${validatedUrl.hostname}) -> HTTP ${upstream.status}`,
+      encrypted: true,
+    });
+    broadcastTelemetry('log:new', log);
+
+    res.json({ ok: upstream.ok, status: upstream.status, latencyMs, ticket: updated });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Lambda dispatch failed';
+    res.status(400).json({ error: 'dispatch_failed', message });
+  }
+});
+
+/* ==================== VITE DEV MIDDLEWARE / PROD STATIC ==================== */
+async function startServer() {
+  const server = http.createServer(app);
+  attachWebSocketHub(server);
+
+  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve(process.cwd(), 'dist/index.html'));
+  if (isProd) {
+    const distPath = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  } else {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Aditi Voice AI Platform listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();

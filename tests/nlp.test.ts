@@ -1,0 +1,57 @@
+import { describe, expect, it } from 'vitest';
+import {
+  detectUrgency,
+  extractIndianMobile,
+  parsePreferredSlot,
+} from '../server/clinicNlp.ts';
+import { signWebhookPayload } from '../server/crypto.ts';
+import { handler as lambdaHandler } from '../infra/aws/lambda/leadWebhookHandler.ts';
+
+describe('Multi-Language Clinic NLP & AWS Lambda Handler', () => {
+  it('detects urgent clinical symptoms across English, Hindi, and Marathi', () => {
+    expect(detectUrgency('I have severe pain and bleeding since morning')).toBe(true);
+    expect(detectUrgency('मुझे बहुत दर्द और सूजन है')).toBe(true);
+    expect(detectUrgency('दात खूप दुखत आहे आणि रक्त येतेय')).toBe(true);
+    expect(detectUrgency('I want routine teeth cleaning tomorrow')).toBe(false);
+  });
+
+  it('extracts 10-digit Indian mobile numbers from Devanagari and spoken words', () => {
+    expect(extractIndianMobile('+91 98765 43210')).toBe('9876543210');
+    expect(extractIndianMobile('९८७६५४३२१०')).toBe('9876543210');
+    expect(extractIndianMobile('nine eight seven six five four three two one zero')).toBe('9876543210');
+    expect(extractIndianMobile('12345')).toBeNull();
+  });
+
+  it('parses appointment slots respecting clinic operating hours (10 AM - 8 PM)', () => {
+    const slot = parsePreferredSlot('tomorrow 5 pm', 10, 20);
+    expect(slot?.day).toBe('tomorrow');
+    expect(slot?.hour).toBe(17);
+
+    const outOfHours = parsePreferredSlot('tomorrow 10 pm', 10, 20);
+    expect(outOfHours).toBeNull();
+  });
+
+  it('verifies HMAC signature in AWS Lambda leadWebhookHandler', async () => {
+    process.env.WEBHOOK_SIGNING_SECRET = 'test-lambda-secret';
+    const body = JSON.stringify({
+      ticketId: 't-100',
+      clinicId: 'smile-dental-pune',
+      urgent: false,
+      language: 'mr',
+      encryptedEnvelope: { alg: 'AES-256-GCM' },
+    });
+    const sig = signWebhookPayload(body, 'test-lambda-secret');
+
+    const okRes = await lambdaHandler({
+      headers: { 'x-shrikantai-signature': sig },
+      body,
+    });
+    expect(okRes.statusCode).toBe(202);
+
+    const badRes = await lambdaHandler({
+      headers: { 'x-shrikantai-signature': '00'.repeat(32) },
+      body,
+    });
+    expect(badRes.statusCode).toBe(401);
+  });
+});
