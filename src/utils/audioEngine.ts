@@ -35,12 +35,18 @@ export class VoiceAudioPipeline {
   private mediaStream: MediaStream | null = null;
   private processor: ScriptProcessorNode | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private freqBuf: Uint8Array<ArrayBuffer> | null = null;
+  private timeBuf: Uint8Array<ArrayBuffer> | null = null;
   private nextStartTime = 0;
   private activeSources: AudioBufferSourceNode[] = [];
 
   async startMic(onPcmChunk: (base64Pcm16k: string) => void): Promise<void> {
     this.inputCtx = new AudioContext({ sampleRate: 16000 });
     this.outputCtx = new AudioContext({ sampleRate: 24000 });
+    if (this.inputCtx.state === 'suspended') {
+      void this.inputCtx.resume();
+    }
     this.nextStartTime = this.outputCtx.currentTime;
 
     this.mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -54,9 +60,16 @@ export class VoiceAudioPipeline {
     });
 
     this.sourceNode = this.inputCtx.createMediaStreamSource(this.mediaStream);
+    this.analyser = this.inputCtx.createAnalyser();
+    this.analyser.fftSize = 64;
+    this.analyser.smoothingTimeConstant = 0.72;
+    this.freqBuf = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
+    this.timeBuf = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
+
     // 2048 samples @ 16kHz = 128ms frame window for sub-200ms streaming responsiveness
     this.processor = this.inputCtx.createScriptProcessor(2048, 1, 1);
-    this.sourceNode.connect(this.processor);
+    this.sourceNode.connect(this.analyser);
+    this.analyser.connect(this.processor);
     this.processor.connect(this.inputCtx.destination);
 
     this.processor.onaudioprocess = (event) => {
@@ -64,6 +77,28 @@ export class VoiceAudioPipeline {
       const b64 = float32ToBase64Pcm16(channel);
       onPcmChunk(b64);
     };
+  }
+
+  getInputLevel(): number {
+    if (!this.analyser || !this.timeBuf) return 0;
+    this.analyser.getByteTimeDomainData(this.timeBuf);
+    let sumSq = 0;
+    for (let i = 0; i < this.timeBuf.length; i += 1) {
+      const v = (this.timeBuf[i] - 128) / 128;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / this.timeBuf.length);
+    return Math.min(1, rms * 4.5);
+  }
+
+  fillFrequencyBins(target: Uint8Array): boolean {
+    if (!this.analyser || !this.freqBuf) return false;
+    this.analyser.getByteFrequencyData(this.freqBuf);
+    const len = Math.min(target.length, this.freqBuf.length);
+    for (let i = 0; i < len; i += 1) {
+      target[i] = this.freqBuf[i];
+    }
+    return true;
   }
 
   playPcm24kChunk(base64Pcm: string): void {
@@ -116,10 +151,16 @@ export class VoiceAudioPipeline {
       this.processor.onaudioprocess = null;
       this.processor = null;
     }
+    if (this.analyser) {
+      this.analyser.disconnect();
+      this.analyser = null;
+    }
     if (this.sourceNode) {
       this.sourceNode.disconnect();
       this.sourceNode = null;
     }
+    this.freqBuf = null;
+    this.timeBuf = null;
     if (this.mediaStream) {
       for (const track of this.mediaStream.getTracks()) {
         track.stop();
@@ -133,6 +174,100 @@ export class VoiceAudioPipeline {
     if (this.outputCtx) {
       void this.outputCtx.close();
       this.outputCtx = null;
+    }
+  }
+}
+
+export class MicLevelMonitor {
+  private ctx: AudioContext | null = null;
+  private stream: MediaStream | null = null;
+  private source: MediaStreamAudioSourceNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private freqBuf: Uint8Array<ArrayBuffer> | null = null;
+  private timeBuf: Uint8Array<ArrayBuffer> | null = null;
+
+  async start(): Promise<boolean> {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      return false;
+    }
+    this.stop();
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) {
+        this.stop();
+        return false;
+      }
+      this.ctx = new AudioCtx();
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume();
+      }
+      this.source = this.ctx.createMediaStreamSource(this.stream);
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 64;
+      this.analyser.smoothingTimeConstant = 0.72;
+      this.freqBuf = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
+      this.timeBuf = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
+      // Connect source -> analyser only (never to destination to prevent audio echo)
+      this.source.connect(this.analyser);
+      return true;
+    } catch {
+      this.stop();
+      return false;
+    }
+  }
+
+  getInputLevel(): number {
+    if (!this.analyser || !this.timeBuf) return 0;
+    this.analyser.getByteTimeDomainData(this.timeBuf);
+    let sumSq = 0;
+    for (let i = 0; i < this.timeBuf.length; i += 1) {
+      const v = (this.timeBuf[i] - 128) / 128;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / this.timeBuf.length);
+    return Math.min(1, rms * 4.5);
+  }
+
+  fillFrequencyBins(target: Uint8Array): boolean {
+    if (!this.analyser || !this.freqBuf) return false;
+    this.analyser.getByteFrequencyData(this.freqBuf);
+    const len = Math.min(target.length, this.freqBuf.length);
+    for (let i = 0; i < len; i += 1) {
+      target[i] = this.freqBuf[i];
+    }
+    return true;
+  }
+
+  stop(): void {
+    if (this.analyser) {
+      this.analyser.disconnect();
+      this.analyser = null;
+    }
+    if (this.source) {
+      this.source.disconnect();
+      this.source = null;
+    }
+    this.freqBuf = null;
+    this.timeBuf = null;
+    if (this.stream) {
+      for (const track of this.stream.getTracks()) {
+        track.stop();
+      }
+      this.stream = null;
+    }
+    if (this.ctx) {
+      void this.ctx.close();
+      this.ctx = null;
     }
   }
 }

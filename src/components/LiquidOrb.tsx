@@ -1,11 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { type RefObject, useEffect, useRef } from 'react';
 
 interface LiquidOrbProps {
   mode: 'idle' | 'listening' | 'speaking';
   size?: number;
+  micLevelRef?: RefObject<number>;
 }
 
-export function LiquidOrb({ mode, size = 210 }: LiquidOrbProps) {
+export function LiquidOrb({ mode, size = 210, micLevelRef }: LiquidOrbProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const modeRef = useRef(mode);
   modeRef.current = mode;
@@ -32,13 +33,14 @@ export function LiquidOrb({ mode, size = 210 }: LiquidOrbProps) {
 
     const draw = (t: number) => {
       const m = modeRef.current;
+      const micLevel = Math.max(0, Math.min(1, micLevelRef?.current ?? 0));
       const target =
         m === 'speaking'
           ? 0.48 + 0.36 * Math.abs(Math.sin(t * 5.1) * Math.sin(t * 2.3 + 1))
           : m === 'listening'
-            ? 0.34 + 0.15 * Math.sin(t * 2.6)
+            ? 0.24 + 0.08 * Math.sin(t * 2.4) + micLevel * 0.62
             : 0.1 + 0.03 * Math.sin(t * 1.1);
-      amp += (target - amp) * 0.14;
+      amp += (target - amp) * 0.22;
 
       const c = size / 2;
       const R = size / 2 - 14;
@@ -53,11 +55,12 @@ export function LiquidOrb({ mode, size = 210 }: LiquidOrbProps) {
       grad.addColorStop(0.6, `rgb(${hue[1]})`);
       grad.addColorStop(1, `rgb(${hue[2]})`);
 
+      const coreScale = m === 'listening' ? 0.6 + micLevel * 0.055 : 0.6;
       ctx.beginPath();
-      ctx.arc(c, c, R * 0.6, 0, Math.PI * 2);
+      ctx.arc(c, c, R * coreScale, 0, Math.PI * 2);
       ctx.fillStyle = grad;
       ctx.shadowColor = `rgba(${hue[0]},0.5)`;
-      ctx.shadowBlur = 26 * (0.4 + amp);
+      ctx.shadowBlur = 24 * (0.4 + amp);
       ctx.fill();
       ctx.shadowBlur = 0;
 
@@ -91,7 +94,7 @@ export function LiquidOrb({ mode, size = 210 }: LiquidOrbProps) {
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [size]);
+  }, [micLevelRef, size]);
 
   return <canvas ref={canvasRef} className="block mx-auto" aria-hidden="true" />;
 }

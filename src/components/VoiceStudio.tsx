@@ -15,9 +15,10 @@ import type {
   ReceptionistStep,
   VoiceTurnResult,
 } from '../shared/types.ts';
-import { VoiceAudioPipeline } from '../utils/audioEngine.ts';
+import { MicLevelMonitor, VoiceAudioPipeline } from '../utils/audioEngine.ts';
 import { runStaticClinicTurn } from '../utils/staticDemoEngine.ts';
 import { LiquidOrb } from './LiquidOrb.tsx';
+import { MicWaveform } from './MicWaveform.tsx';
 
 interface VoiceStudioProps {
   clinic: ClinicConfig;
@@ -128,6 +129,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   const sessionIdRef = useRef<string>('');
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<VoiceAudioPipeline | null>(null);
+  const micMonitorRef = useRef<MicLevelMonitor | null>(null);
+  const micLevelRef = useRef<number>(0);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const listenRetryTimerRef = useRef<number | null>(null);
   const isSpeakingRef = useRef(false);
@@ -323,10 +326,27 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     [startBrowserListening, stopBrowserListening],
   );
 
+  const sampleMic = useCallback((binsOut: Uint8Array) => {
+    if (usingWsVoiceRef.current && audioRef.current) {
+      return {
+        level: audioRef.current.getInputLevel(),
+        hasBins: audioRef.current.fillFrequencyBins(binsOut),
+      };
+    }
+    if (micMonitorRef.current) {
+      return {
+        level: micMonitorRef.current.getInputLevel(),
+        hasBins: micMonitorRef.current.fillFrequencyBins(binsOut),
+      };
+    }
+    return { level: 0, hasBins: false };
+  }, []);
+
   const stopCall = useCallback(() => {
     callActiveRef.current = false;
     usingWsVoiceRef.current = false;
     isSpeakingRef.current = false;
+    micLevelRef.current = 0;
     speakTokenRef.current += 1;
     stopBrowserListening();
     setCallActive(false);
@@ -343,6 +363,10 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     if (audioRef.current) {
       audioRef.current.stopAll();
       audioRef.current = null;
+    }
+    if (micMonitorRef.current) {
+      micMonitorRef.current.stop();
+      micMonitorRef.current = null;
     }
     if (typeof window !== 'undefined' && window.speechSynthesis) {
       window.speechSynthesis.cancel();
@@ -377,12 +401,29 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     stepRef.current = 'reason';
     setStep('reason');
 
+    const startBrowserMicMonitor = () => {
+      if (micMonitorRef.current) {
+        micMonitorRef.current.stop();
+      }
+      const monitor = new MicLevelMonitor();
+      micMonitorRef.current = monitor;
+      void monitor.start().then((ok) => {
+        if (!ok || !callActiveRef.current || micMonitorRef.current !== monitor || usingWsVoiceRef.current) {
+          monitor.stop();
+          if (micMonitorRef.current === monitor) {
+            micMonitorRef.current = null;
+          }
+        }
+      });
+    };
+
     const greeting = LANG_COPY[lang].greet(clinic.clinicName);
     appendLog('agent', greeting);
 
     if (!backendAvailable) {
       usingWsVoiceRef.current = false;
       setStatusText('Aditi is speaking…');
+      startBrowserMicMonitor();
       speakBrowserTts(greeting, true);
       return;
     }
@@ -414,6 +455,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       usingWsVoiceRef.current = false;
       audio.stopAll();
       audioRef.current = null;
+      startBrowserMicMonitor();
       speakBrowserTts(greeting, true);
     };
 
@@ -742,9 +784,15 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
               </div>
             </div>
 
-            {/* Liquid Orb + Status */}
+            {/* Liquid Orb + Real-Time Mic Waveform + Status */}
             <div className="py-4">
-              <LiquidOrb mode={orbMode} size={200} />
+              <LiquidOrb mode={orbMode} size={196} micLevelRef={micLevelRef} />
+              <MicWaveform
+                mode={orbMode}
+                callActive={callActive}
+                micLevelRef={micLevelRef}
+                sampleMic={sampleMic}
+              />
               <p className="text-center text-sm text-[#9FB1C4] mt-2" aria-live="polite">
                 {statusText}
               </p>
