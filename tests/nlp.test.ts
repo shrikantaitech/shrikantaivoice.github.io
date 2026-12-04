@@ -14,28 +14,55 @@ describe('Multi-Language Clinic NLP & AWS Lambda Handler', () => {
     expect(detectPreferredLanguage('English')).toBe('en');
     expect(detectPreferredLanguage('हिंदी')).toBe('hi');
     expect(detectPreferredLanguage('मराठी')).toBe('mr');
+    expect(detectPreferredLanguage('mala daat dukhto aahe')).toBe('mr');
+    expect(detectPreferredLanguage('mujhe kal subah appointment chahiye')).toBe('hi');
     expect(detectPreferredLanguage('hello')).toBeNull();
+
+    const clinic = {
+      clinicId: 'smile-dental-pune',
+      clinicName: 'Smile Dental Care',
+      clinicWhatsApp: '917066100748',
+      clinicPhone: '+91 70661 00748',
+      consultFee: '₹300',
+      address: 'Kothrud, Pune',
+      openHour: 10,
+      closeHour: 20,
+    };
 
     const mrTurn = runStaticClinicTurn({
       sessionId: 'sess-lang-1',
       lang: 'en',
       step: 'language',
       userText: 'Marathi',
-      clinic: {
-        clinicId: 'smile-dental-pune',
-        clinicName: 'Smile Dental Care',
-        clinicWhatsApp: '917066100748',
-        clinicPhone: '+91 70661 00748',
-        consultFee: '₹300',
-        address: 'Kothrud, Pune',
-        openHour: 10,
-        closeHour: 20,
-      },
+      clinic,
       currentTicket: {},
     });
     expect(mrTurn.step).toBe('reason');
     expect(mrTurn.ticket.language).toBe('mr');
     expect(mrTurn.replyText).toContain('मराठी');
+
+    // Dynamically replies in whatever language the caller speaks mid-call (including Romanized wording & FAQs)
+    const mixedFaqTurn = runStaticClinicTurn({
+      sessionId: 'sess-lang-1',
+      lang: 'en',
+      step: 'reason',
+      userText: 'aapka address kahan hai',
+      clinic,
+      currentTicket: {},
+    });
+    expect(mixedFaqTurn.ticket.language).toBe('hi');
+    expect(mixedFaqTurn.replyText).toContain('पता');
+
+    const romanMrTurn = runStaticClinicTurn({
+      sessionId: 'sess-lang-1',
+      lang: 'en',
+      step: 'reason',
+      userText: 'mala daat dukhto ahe',
+      clinic,
+      currentTicket: {},
+    });
+    expect(romanMrTurn.ticket.language).toBe('mr');
+    expect(romanMrTurn.replyText).toContain('नाव');
   });
 
   it('detects urgent clinical symptoms across English, Hindi, and Marathi', () => {

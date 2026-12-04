@@ -145,9 +145,10 @@ export function attachWebSocketHub(server: http.Server): void {
     let recordedFirstChunkLatency = false;
 
     const applyConfirmedLangFromText = (spokenText: string) => {
-      if (langConfirmed) return;
       const detected = detectPreferredLanguage(spokenText);
       if (!detected) return;
+      const wasFirstConfirm = !langConfirmed;
+      if (langConfirmed && detected === activeLang) return;
       activeLang = detected;
       langConfirmed = true;
       const updated = upsertTicket({
@@ -159,7 +160,14 @@ export function attachWebSocketHub(server: http.Server): void {
       });
       broadcastTicketUpdate(updated);
       if (clientWs.readyState === WebSocket.OPEN) {
-        clientWs.send(JSON.stringify({ type: 'ticket', ticket: updated, nextStep: 'reason', langConfirmed: true }));
+        clientWs.send(
+          JSON.stringify({
+            type: 'ticket',
+            ticket: updated,
+            ...(wasFirstConfirm ? { nextStep: 'reason' } : {}),
+            langConfirmed: true,
+          }),
+        );
       }
     };
 

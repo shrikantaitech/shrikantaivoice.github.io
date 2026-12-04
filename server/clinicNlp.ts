@@ -99,20 +99,38 @@ export function getUrgentHandoverMessage(lang: LanguageCode, clinic: ClinicConfi
   return `I am sorry you are in discomfort. I cannot give medical advice, so I am handing this straight to our clinical staff right away. Please call ${clinic.clinicPhone} now, or visit the nearest hospital if it is an emergency.`;
 }
 
+const MARATHI_WORDING_RE =
+  /(\bmarathi\b|\bmarathit\b|मराठी|\bmala\b|\bmaza\b|\bmazha\b|\bmazi\b|\btumhi\b|\baahe\b|\baahet\b|\bdukh(at|to|toy|ta)\b|\bdaat\b|\budya\b|\bsakali\b|\bsandhyakali\b|\bdupari\b|\bhoy\b|\bnako\b|\bkadhi\b|\bkevha\b|\bpahije\b|\bhavi\b|\bhavay\b|\bboluya\b|\bsanga\b|\bkrupaya\b|\bmadhe\b|\bmadhye\b|मला|माझे|माझं|तुम्ही|दुखत|दुखतोय|उद्या|सकाळी|संध्याकाळी|दुपारी|होय|नाही|आहे|आहेत|कधी|केव्हा|पाहिजे|हवी|बोला|बोलूया)/i;
+
+const HINDI_WORDING_RE =
+  /(\bhindi\b|\bhindee\b|हिंदी|हिन्दी|\bmujhe\b|\bmera\b|\bmeri\b|\baap\b|\bhoon\b|\bhun\b|\bdard\b|\bdaant\b|\bsubah\b|\bshaam\b|\bdopahar\b|\bhaan\b|\bnahin\b|\bchahiye\b|\bkaro\b|\bbatao\b|\bboliye\b|\bbataiye\b|\bkripya\b|\bkitna\b|\bkitni\b|\bkab\b|\bkahan\b|\bbaje\b|\bmein\b|मुझे|मेरा|मेरी|आप|हूँ|हूं|दर्द|कल|सुबह|शाम|दोपहर|हाँ|हां|नहीं|चाहिए|बताइए|बताओ|बोलिए|कितना|कितने|कब|कहाँ|बजे)/i;
+
+const ENGLISH_EXPLICIT_RE = /(\benglish\b|\binglish\b|अंग्रेजी|इंग्रजी|इंग्लिश)/i;
+
 export function detectPreferredLanguage(raw: string): LanguageCode | null {
   const t = raw.trim().toLowerCase();
   if (!t) return null;
 
   // Explicit language choice (spoken, typed, or chip)
-  if (/(\bmarathi\b|मराठी)/i.test(t)) return 'mr';
+  if (/(\bmarathi\b|\bmarathit\b|मराठी)/i.test(t)) return 'mr';
   if (/(\bhindi\b|\bhindee\b|हिंदी|हिन्दी)/i.test(t)) return 'hi';
-  if (/(\benglish\b|\binglish\b|अंग्रेजी|इंग्रजी|इंग्लिश)/i.test(t)) return 'en';
+  if (ENGLISH_EXPLICIT_RE.test(t)) return 'en';
 
-  // Implicit language cues if spoken directly in Marathi or Hindi
-  if (/(मला|माझे|माझं|तुम्ही|दुखत|दुखतोय|उद्या|सकाळी|होय|आहेत|कधी)/.test(t)) return 'mr';
-  if (/(मुझे|मेरा|मेरी|आप|हूँ|हूं|दर्द|कल|सुबह|हाँ|नहीं|चाहिए)/.test(t)) return 'hi';
+  // Implicit Marathi / Hindi (Devanagari or Romanized Minglish/Hinglish)
+  if (MARATHI_WORDING_RE.test(t)) return 'mr';
+  if (HINDI_WORDING_RE.test(t)) return 'hi';
+
+  // Clear English sentence/clinical wording cue (excluding bare greetings like "hello"/"hi" so language prompt isn't skipped)
+  if (/[a-z]{2,}/i.test(t) && /\b(pain|tooth|toothache|ache|teeth|clean|cleaning|braces|checkup|appointment|book|slot|today|tomorrow|morning|evening|afternoon|fee|fees|timings|hours|open|address|location|please|need|want)\b/i.test(t)) {
+    return 'en';
+  }
 
   return null;
+}
+
+export function detectTurnLanguage(raw: string, fallback: LanguageCode): LanguageCode {
+  const detected = detectPreferredLanguage(raw);
+  return detected ?? fallback;
 }
 
 export function getLanguageConfirmReply(lang: LanguageCode): string {

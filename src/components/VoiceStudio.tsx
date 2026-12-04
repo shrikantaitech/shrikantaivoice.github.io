@@ -80,6 +80,7 @@ export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated
   const [callActive, setCallActive] = useState(false);
   const [soundOn, setSoundOn] = useState(true);
   const [orbMode, setOrbMode] = useState<'idle' | 'listening' | 'speaking'>('idle');
+  const [bgNoisy, setBgNoisy] = useState(false);
   const [statusText, setStatusText] = useState(`Aditi at ${clinic.clinicName} is ready.`);
   const [step, setStep] = useState<ReceptionistStep>('idle');
   const [caption, setCaption] = useState<{ who: 'agent' | 'user'; text: string } | null>(null);
@@ -211,6 +212,22 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     return () => window.clearInterval(id);
   }, [callActive]);
 
+  useEffect(() => {
+    if (!callActive || orbMode !== 'listening') {
+      setBgNoisy(false);
+      return;
+    }
+    const id = window.setInterval(() => {
+      const noisy = Boolean(
+        usingWsVoiceRef.current
+          ? audioRef.current?.isBackgroundNoisy()
+          : micMonitorRef.current?.isBackgroundNoisy(),
+      );
+      setBgNoisy((prev) => (prev === noisy ? prev : noisy));
+    }, 650);
+    return () => window.clearInterval(id);
+  }, [callActive, orbMode]);
+
   const appendLog = useCallback((who: 'agent' | 'user', text: string, mergeIfSameTurn = false) => {
     const clean = text.trim();
     if (!clean) return;
@@ -284,12 +301,14 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     });
   }, []);
 
-  const stopBrowserMicMonitor = useCallback(() => {
+  const stopBrowserMicMonitor = useCallback((): boolean => {
+    const hadMonitor = Boolean(micMonitorRef.current);
     if (micMonitorRef.current) {
       micMonitorRef.current.stop();
       micMonitorRef.current = null;
     }
     micLevelRef.current = 0;
+    return hadMonitor;
   }, []);
 
   const startBrowserListening = useCallback(() => {
@@ -422,8 +441,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   const speakBrowserTts = useCallback(
     (text: string, autoListenAfter = true) => {
       stopBrowserListening();
-      // Release mic stream during TTS so OS/Bluetooth audio stays in crystal-clear Hi-Fi speaker mode
-      stopBrowserMicMonitor();
+      // Release mic stream during TTS so OS/Bluetooth audio exits quiet call-ducking into loud Hi-Fi speaker mode
+      const releasedMic = stopBrowserMicMonitor();
       isSpeakingRef.current = true;
       const myToken = ++speakTokenRef.current;
 
@@ -455,8 +474,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       if (match) utter.voice = match;
       utter.lang = match?.lang || code;
       utter.volume = 1;
-      utter.rate = 1.03;
-      utter.pitch = 1.03;
+      utter.rate = 1.02;
+      utter.pitch = 1.02;
 
       let settled = false;
       let fallbackTimer = 0;
@@ -487,8 +506,9 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         );
       };
 
-      if (hadActive) {
-        window.setTimeout(startSpeaking, 35);
+      const settleDelayMs = releasedMic ? 110 : hadActive ? 35 : 0;
+      if (settleDelayMs > 0) {
+        window.setTimeout(startSpeaking, settleDelayMs);
       } else {
         startSpeaking();
       }
@@ -1086,7 +1106,9 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                 sampleMic={sampleMic}
               />
               <p className="text-center text-xs sm:text-sm text-[#6E6E73] mt-1.5" aria-live="polite">
-                {statusText}
+                {orbMode === 'listening' && bgNoisy
+                  ? 'Listening (filtering background noise)…'
+                  : statusText}
               </p>
             </div>
 

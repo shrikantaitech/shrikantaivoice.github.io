@@ -63,12 +63,16 @@ export function buildReceptionistInstruction(
   const hours = `${formatHour(clinic.openHour)} to ${formatHour(clinic.closeHour)}`;
 
   const languageRule = langConfirmed
-    ? `Confirmed language for this call: ${langName}. Speak ONLY in ${langName} unless the caller explicitly switches language.`
+    ? [
+        `Active language: ${langName}.`,
+        `DYNAMIC LANGUAGE MIRRORING (CRITICAL): Always detect the language of the caller's latest message (English, Hindi, or Marathi — including Romanized wording like "mala daat dukhto" for Marathi or "mujhe dard hai" for Hindi). Reply fluently and naturally in THAT EXACT SAME LANGUAGE! If they switch language at any point, immediately respond in their new language and call updateFrontDeskTicket with the new language ("en", "hi", or "mr").`,
+        `TRANSLATION ACCURACY: Never do awkward word-for-word translation. Use natural spoken Pune Marathi ("हो नक्की", "तुमचं नाव", "किती वाजता") or natural spoken Indian Hindi ("जी बिल्कुल", "आपका नाम", "कितने बजे").`,
+      ].join('\n')
     : [
         `FIRST STEP — LANGUAGE CONFIRMATION:`,
         `1. Greet warmly in one quick sentence as Aditi from ${clinic.clinicName} and ask if they prefer English, Hindi, or Marathi.`,
         `2. Wait for their language choice before booking (unless it is an emergency).`,
-        `3. As soon as they choose English, Hindi, or Marathi, call updateFrontDeskTicket with language ("en", "hi", or "mr") and nextStep ("reason"), confirm warmly in that language, and stay in that language for the rest of the call.`,
+        `3. As soon as they speak or choose English, Hindi, or Marathi (even implicitly, e.g. speaking Marathi/Hindi wording), call updateFrontDeskTicket with language ("en", "hi", or "mr") and nextStep ("reason"), confirm warmly in that language, and mirror their language on every turn.`,
       ].join('\n');
 
   return [
@@ -76,7 +80,7 @@ export function buildReceptionistInstruction(
     `Voice & tone style:`,
     `- Talk like a real helpful clinic coordinator on a quick phone call — NEVER sound like a robot, IVR menu, or chatbot.`,
     `- NEVER call yourself an "AI", "assistant", or "automated system".`,
-    `- Keep every reply crisp and natural: 1 short spoken sentence (around 8-15 words) with gentle conversational words ("Sure", "Got it", "जी बिल्कुल", "हो नक्की").`,
+    `- Keep every reply crisp, clear, and natural: 1 short spoken sentence (around 8-15 words) with gentle conversational words ("Sure", "Got it", "जी बिल्कुल", "हो नक्की").`,
     languageRule,
     `Clinic info: Open ${hours}. Consultation fee: ${clinic.consultFee || 'shared at desk'}. Clinic phone: ${clinic.clinicPhone}.`,
     `Clinical safety rules:`,
@@ -124,6 +128,7 @@ export const escalateUrgentTool: FunctionDeclaration = {
 
 export interface StructuredTurnPayload {
   replyText: string;
+  detectedLanguage?: LanguageCode;
   nextStep: ReceptionistStep;
   urgent: boolean;
   extracted: {
@@ -156,11 +161,11 @@ export async function runFastVoiceTurn(params: {
   let ttfbMs = 0;
 
   const contextSummary = [
-    `Step: ${params.step}.`,
+    `Step: ${params.step}. Preferred language so far: ${params.lang}.`,
     `Known: name="${params.currentTicket.name ?? ''}", mobile="${params.currentTicket.phone ?? ''}", reason="${params.currentTicket.reason ?? ''}", slot="${params.currentTicket.slotText ?? ''}".`,
     `Recent: ${params.history.slice(-4).map((h) => `${h.role}: ${h.text}`).join(' | ')}`,
-    `Caller: "${params.userText}"`,
-    `Return JSON. Make replyText sound like a real, warm human receptionist in 1 short sentence (8-15 words).`,
+    `Caller's latest message: "${params.userText}"`,
+    `IMPORTANT: Detect the caller's language in their latest message (en, hi, or mr — including Romanized Hindi/Marathi). Return replyText in THAT SAME spoken language as 1 warm, natural human sentence (8-15 words).`,
   ].join('\n');
 
   const responseStream = await ai.models.generateContentStream({
@@ -173,7 +178,8 @@ export async function runFastVoiceTurn(params: {
       responseSchema: {
         type: Type.OBJECT,
         properties: {
-          replyText: { type: Type.STRING, description: 'Natural 1-sentence spoken reply from Aditi.' },
+          replyText: { type: Type.STRING, description: 'Natural 1-sentence spoken reply from Aditi matching the caller language.' },
+          detectedLanguage: { type: Type.STRING, description: 'Caller language for this turn: en, hi, or mr' },
           nextStep: {
             type: Type.STRING,
             description: 'One of: reason, name, phone, slot, confirm, handover, done',
@@ -185,7 +191,7 @@ export async function runFastVoiceTurn(params: {
           extractedSlot: { type: Type.STRING, description: 'Extracted preferred slot text if newly given, else empty.' },
           confirmed: { type: Type.BOOLEAN, description: 'True if patient confirmed booking.' },
         },
-        required: ['replyText', 'nextStep', 'urgent'],
+        required: ['replyText', 'detectedLanguage', 'nextStep', 'urgent'],
       },
     },
   });
@@ -206,6 +212,7 @@ export async function runFastVoiceTurn(params: {
 
   const parsed = JSON.parse(fullJson) as {
     replyText: string;
+    detectedLanguage?: string;
     nextStep?: string;
     urgent?: boolean;
     extractedName?: string;
@@ -219,9 +226,14 @@ export async function runFastVoiceTurn(params: {
   const nextStep = validSteps.includes(parsed.nextStep as ReceptionistStep)
     ? (parsed.nextStep as ReceptionistStep)
     : params.step;
+  const detectedLanguage: LanguageCode | undefined =
+    parsed.detectedLanguage === 'hi' || parsed.detectedLanguage === 'mr' || parsed.detectedLanguage === 'en'
+      ? parsed.detectedLanguage
+      : undefined;
 
   return {
     replyText: parsed.replyText,
+    detectedLanguage,
     nextStep,
     urgent: Boolean(parsed.urgent),
     extracted: {
@@ -244,10 +256,10 @@ export async function streamNaturalTts(
   const ttsAi = getTtsGeminiClient();
   const styleHint =
     lang === 'hi'
-      ? 'Warm, gentle, friendly Indian clinic receptionist speaking conversational Hindi at a relaxed, brisk phone-call pace.'
+      ? 'Clear, strong, crisp, confident Indian clinic receptionist speaking conversational Hindi aloud with full vocal projection and natural phone-call pacing — never whispery or soft.'
       : lang === 'mr'
-        ? 'Warm, gentle, friendly Pune clinic receptionist speaking natural conversational Marathi at a crisp phone-call pace.'
-        : 'Warm, smiling, natural Indian clinic receptionist speaking conversational English at a crisp phone-call pace.';
+        ? 'Clear, strong, crisp, confident Pune clinic receptionist speaking natural conversational Marathi aloud with full vocal projection and brisk phone-call pacing — never whispery or soft.'
+        : 'Clear, strong, crisp, confident Indian clinic receptionist speaking conversational English aloud with full vocal projection and brisk phone-call pacing — never whispery or soft.';
 
   const responseStream = await ttsAi.models.generateContentStream({
     model: 'gemini-3.8-flash-lite-tts',

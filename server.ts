@@ -22,6 +22,7 @@ import {
 } from './server/auth.ts';
 import {
   detectPreferredLanguage,
+  detectTurnLanguage,
   detectUrgency,
   extractIndianMobile,
   getLanguageConfirmReply,
@@ -385,14 +386,17 @@ app.post('/api/voice/turn', async (req, res) => {
       return;
     }
 
+    const turnLang = detectTurnLanguage(userText, lang);
     const aiResult = await runFastVoiceTurn({
       clinic,
-      lang,
+      lang: turnLang,
       step,
       history,
       userText,
       currentTicket,
     });
+
+    const finalLang: LanguageCode = aiResult.detectedLanguage ?? turnLang;
 
     // Deterministic phone & slot validation assist
     const parsedPhone = extractIndianMobile(aiResult.extracted.phone || userText);
@@ -411,7 +415,7 @@ app.post('/api/voice/turn', async (req, res) => {
       id: sessionId,
       clinicId: clinic.clinicId,
       clinicName: clinic.clinicName,
-      language: lang,
+      language: finalLang,
       patientName: finalName,
       mobile: finalPhone,
       reason: finalReason,
@@ -423,10 +427,10 @@ app.post('/api/voice/turn', async (req, res) => {
 
     const turnLog = recordTurnTelemetry({
       sessionId,
-      language: lang,
+      language: finalLang,
       latencyMs: aiResult.latencyMs,
       ttfbMs: aiResult.ttfbMs,
-      message: `Gemini 4 Hydrogen (${lang}) responded · TTFB ${aiResult.ttfbMs}ms · Total ${aiResult.latencyMs}ms`,
+      message: `Gemini 4 Hydrogen (${finalLang}) responded · TTFB ${aiResult.ttfbMs}ms · Total ${aiResult.latencyMs}ms`,
     });
     broadcastTicketUpdate(ticket);
     broadcastTelemetry('log:new', turnLog);
