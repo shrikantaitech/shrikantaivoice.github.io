@@ -15,7 +15,7 @@ import type {
   ReceptionistStep,
   VoiceTurnResult,
 } from '../shared/types.ts';
-import { MicLevelMonitor, VoiceAudioPipeline } from '../utils/audioEngine.ts';
+import { MicLevelMonitor, MicUtteranceCapturer, VoiceAudioPipeline } from '../utils/audioEngine.ts';
 import { runStaticClinicTurn } from '../utils/staticDemoEngine.ts';
 import { LiquidOrb } from './LiquidOrb.tsx';
 import { MicWaveform } from './MicWaveform.tsx';
@@ -23,6 +23,7 @@ import { MicWaveform } from './MicWaveform.tsx';
 interface VoiceStudioProps {
   clinic: ClinicConfig;
   backendAvailable: boolean;
+  sarvamEnabled?: boolean;
   apiBase: string;
   onTicketUpdated?: (ticket: FrontDeskTicket) => void;
 }
@@ -74,7 +75,13 @@ const LANG_COPY: Record<
   },
 };
 
-export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated }: VoiceStudioProps) {
+export function VoiceStudio({
+  clinic,
+  backendAvailable,
+  sarvamEnabled = false,
+  apiBase,
+  onTicketUpdated,
+}: VoiceStudioProps) {
   const [lang, setLang] = useState<LanguageCode>('en');
   const [langConfirmed, setLangConfirmed] = useState(false);
   const [callActive, setCallActive] = useState(false);
@@ -137,7 +144,10 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<VoiceAudioPipeline | null>(null);
   const ttsAbortRef = useRef<AbortController | null>(null);
+  const sttAbortRef = useRef<AbortController | null>(null);
   const micMonitorRef = useRef<MicLevelMonitor | null>(null);
+  const capturerRef = useRef<MicUtteranceCapturer | null>(null);
+  const useSarvamSttRef = useRef<boolean>(sarvamEnabled);
   const micLevelRef = useRef<number>(0);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const listenRetryTimerRef = useRef<number | null>(null);
@@ -149,6 +159,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   const historyRef = useRef<Array<{ role: 'user' | 'model'; text: string }>>([]);
   const soundOnRef = useRef(soundOn);
   soundOnRef.current = soundOn;
+  const sarvamEnabledRef = useRef(sarvamEnabled);
+  sarvamEnabledRef.current = sarvamEnabled;
 
   const langRef = useRef(lang);
   langRef.current = lang;
@@ -221,7 +233,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       const noisy = Boolean(
         usingWsVoiceRef.current
           ? audioRef.current?.isBackgroundNoisy()
-          : micMonitorRef.current?.isBackgroundNoisy(),
+          : capturerRef.current?.isBackgroundNoisy() || micMonitorRef.current?.isBackgroundNoisy(),
       );
       setBgNoisy((prev) => (prev === noisy ? prev : noisy));
     }, 650);
@@ -264,6 +276,12 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       window.clearTimeout(listenRetryTimerRef.current);
       listenRetryTimerRef.current = null;
     }
+    sttAbortRef.current?.abort();
+    sttAbortRef.current = null;
+    if (capturerRef.current) {
+      capturerRef.current.stop();
+      capturerRef.current = null;
+    }
     if (recognitionRef.current) {
       const rec = recognitionRef.current;
       recognitionRef.current = null;
@@ -302,7 +320,11 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   }, []);
 
   const stopBrowserMicMonitor = useCallback((): boolean => {
-    const hadMonitor = Boolean(micMonitorRef.current);
+    const hadMonitor = Boolean(micMonitorRef.current || capturerRef.current);
+    if (capturerRef.current) {
+      capturerRef.current.stop();
+      capturerRef.current = null;
+    }
     if (micMonitorRef.current) {
       micMonitorRef.current.stop();
       micMonitorRef.current = null;
@@ -320,6 +342,85 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     ) {
       return;
     }
+
+    // Prefer Sarvam Saaras v4 auto-language STT when SARVAM_API_KEY is configured
+    if (sarvamEnabledRef.current && backendAvailable && useSarvamSttRef.current) {
+      stopBrowserListening();
+      stopBrowserMicMonitor();
+      const capturer = new MicUtteranceCapturer();
+      capturerRef.current = capturer;
+      void capturer
+        .start({
+          onSpeechStart: () => {
+            if (callActiveRef.current && capturerRef.current === capturer && !isSpeakingRef.current) {
+              setCaption({ who: 'user', text: 'Listening…' });
+            }
+          },
+          onUtteranceWav: (base64Wav) => {
+            if (!callActiveRef.current || capturerRef.current !== capturer || isSpeakingRef.current) {
+              return;
+            }
+            capturer.stop();
+            capturerRef.current = null;
+            setStatusText('Understanding…');
+
+            const sttCtrl = new AbortController();
+            sttAbortRef.current = sttCtrl;
+            void (async () => {
+              try {
+                const res = await fetch(`${apiBase}/api/voice/stt`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ audioBase64: base64Wav }),
+                  signal: sttCtrl.signal,
+                });
+                if (!res.ok) {
+                  throw new Error(`Sarvam STT ${res.status}`);
+                }
+                const data = (await res.json()) as {
+                  transcript?: string;
+                  language?: LanguageCode | null;
+                };
+                if (!callActiveRef.current || isSpeakingRef.current) return;
+                const transcript = (data.transcript || '').trim();
+                if (transcript) {
+                  if (data.language) {
+                    langRef.current = data.language;
+                    setLang(data.language);
+                  }
+                  void sendTurnRef.current(transcript);
+                } else {
+                  startBrowserListening();
+                }
+              } catch (err) {
+                if (err instanceof DOMException && err.name === 'AbortError') return;
+                // Fall back seamlessly to Web Speech API if Sarvam STT encounters an error
+                useSarvamSttRef.current = false;
+                if (callActiveRef.current && !isSpeakingRef.current) {
+                  startBrowserListening();
+                }
+              }
+            })();
+          },
+        })
+        .then((ok) => {
+          if (!callActiveRef.current || capturerRef.current !== capturer || isSpeakingRef.current) {
+            capturer.stop();
+            if (capturerRef.current === capturer) capturerRef.current = null;
+            return;
+          }
+          if (ok) {
+            setOrbMode('listening');
+            setStatusText('Listening… speak anytime.');
+          } else {
+            capturerRef.current = null;
+            useSarvamSttRef.current = false;
+            startBrowserListening();
+          }
+        });
+      return;
+    }
+
     const SR = getSpeechRecognitionCtor();
     if (!SR) {
       setOrbMode('idle');
@@ -406,7 +507,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         startBrowserListening();
       }, 250);
     }
-  }, [startBrowserMicMonitor, stopBrowserListening, stopBrowserMicMonitor]);
+  }, [apiBase, backendAvailable, startBrowserMicMonitor, stopBrowserListening, stopBrowserMicMonitor]);
 
   const pickBestVoice = (voices: SpeechSynthesisVoice[], langCode: LanguageCode): SpeechSynthesisVoice | undefined => {
     const bcp = LANG_COPY[langCode].code.toLowerCase();
@@ -535,6 +636,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
 
       const pipeline = audioRef.current ?? new VoiceAudioPipeline();
       audioRef.current = pipeline;
+      pipeline.unlockOutput();
       pipeline.interruptOutput();
 
       let streamDone = false;
@@ -615,6 +717,12 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         hasBins: audioRef.current.fillFrequencyBins(binsOut),
       };
     }
+    if (capturerRef.current) {
+      return {
+        level: capturerRef.current.getInputLevel(),
+        hasBins: capturerRef.current.fillFrequencyBins(binsOut),
+      };
+    }
     if (micMonitorRef.current) {
       return {
         level: micMonitorRef.current.getInputLevel(),
@@ -632,6 +740,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     speakTokenRef.current += 1;
     ttsAbortRef.current?.abort();
     ttsAbortRef.current = null;
+    sttAbortRef.current?.abort();
+    sttAbortRef.current = null;
     stopBrowserListening();
     setCallActive(false);
     setOrbMode('idle');
@@ -669,6 +779,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     historyRef.current = [];
     isSpeakingRef.current = false;
     micBlockedRef.current = false;
+    useSarvamSttRef.current = sarvamEnabled;
     langRef.current = 'en';
     setLang('en');
     langConfirmedRef.current = false;
@@ -691,8 +802,11 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
 
     const introGreeting = `Hi! This is Aditi from ${clinic.clinicName}. Would you prefer English, Hindi, or Marathi?`;
 
-    if (!backendAvailable) {
+    if (!backendAvailable || sarvamEnabled) {
       usingWsVoiceRef.current = false;
+      const pipeline = audioRef.current ?? new VoiceAudioPipeline();
+      audioRef.current = pipeline;
+      pipeline.unlockOutput();
       appendLog('agent', introGreeting);
       setStatusText('Aditi is speaking…');
       speakNaturalResponse(introGreeting, true);

@@ -84,6 +84,7 @@ export default function App() {
   const [adminClaimed, setAdminClaimed] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [backendAvailable, setBackendAvailable] = useState<boolean>(false);
+  const [sarvamEnabled, setSarvamEnabled] = useState<boolean>(false);
 
   const apiBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') || '';
 
@@ -105,11 +106,12 @@ export default function App() {
     fetch(`${apiBase}/api/health`)
       .then((r) => {
         if (!r.ok) throw new Error('No backend');
-        return r.json();
+        return r.json() as Promise<{ sarvamConfigured?: boolean }>;
       })
-      .then(() => {
+      .then((health) => {
         if (cancelled) return;
         setBackendAvailable(true);
+        setSarvamEnabled(Boolean(health?.sarvamConfigured));
         return fetch(`${apiBase}/api/auth/status`)
           .then((r) => r.json())
           .then((d: { adminClaimed?: boolean }) => {
@@ -279,6 +281,7 @@ export default function App() {
           <VoiceStudio
             clinic={clinic}
             backendAvailable={backendAvailable}
+            sarvamEnabled={sarvamEnabled}
             apiBase={apiBase}
             onTicketUpdated={(t) => {
               setTickets((prev) => {

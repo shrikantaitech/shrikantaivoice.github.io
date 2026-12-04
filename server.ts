@@ -31,6 +31,7 @@ import {
 } from './server/clinicNlp.ts';
 import { signWebhookPayload } from './server/crypto.ts';
 import { getGeminiClient, getTtsGeminiClient, runFastVoiceTurn, streamNaturalTts } from './server/geminiClient.ts';
+import { isSarvamConfigured, streamSarvamTts, transcribeSarvamStt } from './server/sarvamClient.ts';
 import {
   appendTelemetryLog,
   getAnalyticsSnapshot,
@@ -76,10 +77,13 @@ app.get('/favicon.ico', (_req, res) => {
 });
 
 app.get('/api/health', (_req, res) => {
+  const sarvamConfigured = isSarvamConfigured();
   res.json({
     ok: true,
     service: 'aditi-voice-ai-platform',
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
+    sarvamConfigured,
+    ttsProvider: sarvamConfigured ? 'sarvam' : 'gemini',
     encryption: 'AES-256-GCM',
     authProtocol: 'OAuth 2.0 PKCE + JWT HS256',
     uptimeSec: Math.round(process.uptime()),
@@ -485,12 +489,30 @@ app.post('/api/voice/tts', async (req, res) => {
     clientClosed = true;
   });
 
+  const emitChunk = (chunk: string) => {
+    if (!clientClosed && !res.writableEnded) {
+      res.write(`${JSON.stringify({ chunk })}\n`);
+    }
+  };
+
   try {
-    await streamNaturalTts(text, lang, (chunk) => {
-      if (!clientClosed && !res.writableEnded) {
-        res.write(`${JSON.stringify({ chunk })}\n`);
+    let emitted = false;
+    if (isSarvamConfigured()) {
+      try {
+        await streamSarvamTts(text, lang, (chunk) => {
+          emitted = true;
+          emitChunk(chunk);
+        });
+      } catch {
+        // Fall through to Gemini natural voice if Sarvam key is invalid or temporarily unreachable
       }
-    });
+    }
+    if (!emitted && !clientClosed) {
+      await streamNaturalTts(text, lang, (chunk) => {
+        emitted = true;
+        emitChunk(chunk);
+      });
+    }
     if (!res.writableEnded) res.end();
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'TTS streaming error';
@@ -498,6 +520,25 @@ app.post('/api/voice/tts', async (req, res) => {
       res.write(`${JSON.stringify({ error: msg })}\n`);
       res.end();
     }
+  }
+});
+
+app.post('/api/voice/stt', express.json({ limit: '3mb' }), async (req, res) => {
+  if (!isSarvamConfigured()) {
+    res.status(503).json({ error: 'sarvam_unconfigured', message: 'SARVAM_API_KEY is not configured.' });
+    return;
+  }
+  const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64 : '';
+  if (!audioBase64 || audioBase64.length > 2_800_000) {
+    res.status(400).json({ error: 'invalid_audio', message: 'Provide valid WAV audio under 2.5MB.' });
+    return;
+  }
+  try {
+    const result = await transcribeSarvamStt(audioBase64);
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Sarvam STT error';
+    res.status(502).json({ error: 'sarvam_stt_error', message: msg });
   }
 });
 

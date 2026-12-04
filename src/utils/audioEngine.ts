@@ -78,9 +78,11 @@ export class VoiceAudioPipeline {
   private activeSources: AudioBufferSourceNode[] = [];
   private onDrainCallback: (() => void) | null = null;
 
-  // Adaptive ambient noise estimator & speech gate
+  // Adaptive ambient noise estimator, speech gate, and echo-suppression guard
   private noiseFloorRms = 0.009;
   private hangoverFrames = 0;
+  private echoConfirmCount = 0;
+  private playbackEndedAt = 0;
   private backgroundNoisy = false;
 
   setOnPlaybackDrain(cb: (() => void) | null): void {
@@ -93,6 +95,13 @@ export class VoiceAudioPipeline {
 
   isBackgroundNoisy(): boolean {
     return this.backgroundNoisy;
+  }
+
+  unlockOutput(): void {
+    const ctx = this.ensureOutputGraph();
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
   }
 
   private ensureOutputGraph(): AudioContext {
@@ -216,6 +225,7 @@ export class VoiceAudioPipeline {
 
     this.noiseFloorRms = 0.009;
     this.hangoverFrames = 0;
+    this.echoConfirmCount = 0;
     this.backgroundNoisy = false;
 
     const actualRate = this.inputCtx.sampleRate;
@@ -229,21 +239,29 @@ export class VoiceAudioPipeline {
       const pcm16k = actualRate === 16000 ? channel : downsampleFloat32(channel, actualRate, 16000);
       const rms = computeRms(pcm16k);
 
-      // Adaptive noise-floor tracker: learns ambient room noise when below speech threshold
+      // Adaptive noise-floor tracker: only learns when speaker is idle and RMS is below speech threshold
+      const echoActive = this.activeSources.length > 0 || performance.now() - this.playbackEndedAt < 260;
       const speechThreshold = Math.max(0.015, this.noiseFloorRms * 2.15);
-      if (rms < speechThreshold) {
+      if (!echoActive && rms < speechThreshold) {
         this.noiseFloorRms = this.noiseFloorRms * 0.94 + rms * 0.06;
         this.noiseFloorRms = Math.max(0.004, Math.min(0.075, this.noiseFloorRms));
       }
       this.backgroundNoisy = this.noiseFloorRms > 0.022;
 
-      if (rms >= speechThreshold) {
-        this.hangoverFrames = 7; // Keep ~450ms tail open so soft word endings never clip
-      } else if (this.hangoverFrames > 0) {
-        this.hangoverFrames -= 1;
+      // Require stronger signal + 2 consecutive frames during playback so speaker output never cuts itself off
+      const effectiveThreshold = echoActive ? Math.max(0.06, speechThreshold * 2.8) : speechThreshold;
+      if (rms >= effectiveThreshold) {
+        if (!echoActive || ++this.echoConfirmCount >= 2) {
+          this.hangoverFrames = 7; // Keep ~450ms tail open so soft word endings never clip
+        }
+      } else {
+        this.echoConfirmCount = 0;
+        if (this.hangoverFrames > 0) {
+          this.hangoverFrames -= 1;
+        }
       }
 
-      // Gate out steady ambient background noise when caller is not actively speaking
+      // Gate out steady ambient background noise and speaker echo leak
       const payload = this.hangoverFrames > 0 ? pcm16k : silentFrame;
       const b64 = float32ToBase64Pcm16(payload);
       onPcmChunk(b64);
@@ -288,8 +306,11 @@ export class VoiceAudioPipeline {
     src.connect(this.outputHighPass);
 
     const now = outCtx.currentTime;
-    // 22ms jitter cushion keeps chunk transitions gapless with near-instant start
-    const startAt = this.nextStartTime <= now + 0.004 ? now + 0.022 : this.nextStartTime;
+    // 85ms initial jitter cushion prevents network variance from breaking mid-sentence playback
+    const startAt =
+      this.activeSources.length === 0 || this.nextStartTime <= now + 0.008
+        ? now + 0.085
+        : this.nextStartTime;
     src.start(startAt);
     this.nextStartTime = startAt + buffer.duration;
 
@@ -297,6 +318,7 @@ export class VoiceAudioPipeline {
     src.onended = () => {
       this.activeSources = this.activeSources.filter((item) => item !== src);
       if (this.activeSources.length === 0) {
+        this.playbackEndedAt = performance.now();
         this.onDrainCallback?.();
       }
     };
@@ -311,6 +333,7 @@ export class VoiceAudioPipeline {
       }
     }
     this.activeSources = [];
+    this.playbackEndedAt = performance.now();
     if (this.outputCtx) {
       this.nextStartTime = this.outputCtx.currentTime;
     }
@@ -490,6 +513,264 @@ export class MicLevelMonitor {
   }
 
   stop(): void {
+    if (this.analyser) {
+      this.analyser.disconnect();
+      this.analyser = null;
+    }
+    if (this.lowPass) {
+      this.lowPass.disconnect();
+      this.lowPass = null;
+    }
+    if (this.highPass) {
+      this.highPass.disconnect();
+      this.highPass = null;
+    }
+    if (this.source) {
+      this.source.disconnect();
+      this.source = null;
+    }
+    this.freqBuf = null;
+    this.timeBuf = null;
+    this.backgroundNoisy = false;
+    if (this.stream) {
+      for (const track of this.stream.getTracks()) {
+        track.stop();
+      }
+      this.stream = null;
+    }
+    if (this.ctx) {
+      void this.ctx.close();
+      this.ctx = null;
+    }
+  }
+}
+
+export function encodeFloat32ChunksToWavBase64(chunks: Float32Array[], sampleRate = 16000): string {
+  let totalSamples = 0;
+  for (const c of chunks) totalSamples += c.length;
+  const dataBytes = totalSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i += 1) {
+      view.setUint8(offset + i, s.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataBytes, true);
+
+  let offset = 44;
+  for (const chunk of chunks) {
+    for (let i = 0; i < chunk.length; i += 1) {
+      const clamped = Math.max(-1, Math.min(1, chunk[i]));
+      view.setInt16(offset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+      offset += 2;
+    }
+  }
+
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const SLICE = 8192;
+  for (let i = 0; i < bytes.byteLength; i += SLICE) {
+    binary += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.byteLength, i + SLICE)));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Adaptive VAD utterance recorder with bandpass noise filtering & 250ms pre-roll
+ * so natural spoken English, Hindi, or Marathi turns can be transcribed cleanly by Sarvam STT.
+ */
+export class MicUtteranceCapturer {
+  private ctx: AudioContext | null = null;
+  private stream: MediaStream | null = null;
+  private source: MediaStreamAudioSourceNode | null = null;
+  private highPass: BiquadFilterNode | null = null;
+  private lowPass: BiquadFilterNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private processor: ScriptProcessorNode | null = null;
+  private muteSink: GainNode | null = null;
+  private freqBuf: Uint8Array<ArrayBuffer> | null = null;
+  private timeBuf: Uint8Array<ArrayBuffer> | null = null;
+  private noiseFloor = 0.009;
+  private backgroundNoisy = false;
+
+  isBackgroundNoisy(): boolean {
+    return this.backgroundNoisy;
+  }
+
+  async start(callbacks: {
+    onSpeechStart?: () => void;
+    onUtteranceWav: (base64Wav: string) => void;
+  }): Promise<boolean> {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      return false;
+    }
+    this.stop();
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) {
+        this.stop();
+        return false;
+      }
+      try {
+        this.ctx = new AudioCtx({ sampleRate: 16000 });
+      } catch {
+        this.ctx = new AudioCtx();
+      }
+      if (this.ctx.state === 'suspended') {
+        await this.ctx.resume();
+      }
+
+      this.source = this.ctx.createMediaStreamSource(this.stream);
+      this.highPass = this.ctx.createBiquadFilter();
+      this.highPass.type = 'highpass';
+      this.highPass.frequency.value = 110;
+      this.highPass.Q.value = 0.707;
+
+      this.lowPass = this.ctx.createBiquadFilter();
+      this.lowPass.type = 'lowpass';
+      this.lowPass.frequency.value = 6800;
+      this.lowPass.Q.value = 0.707;
+
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 64;
+      this.analyser.smoothingTimeConstant = 0.72;
+      this.freqBuf = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
+      this.timeBuf = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
+
+      this.processor = this.ctx.createScriptProcessor(1024, 1, 1);
+      this.muteSink = this.ctx.createGain();
+      this.muteSink.gain.value = 0;
+
+      this.source.connect(this.highPass);
+      this.highPass.connect(this.lowPass);
+      this.lowPass.connect(this.analyser);
+      this.analyser.connect(this.processor);
+      this.processor.connect(this.muteSink);
+      this.muteSink.connect(this.ctx.destination);
+
+      this.noiseFloor = 0.009;
+      this.backgroundNoisy = false;
+
+      const actualRate = this.ctx.sampleRate;
+      const preRoll: Float32Array[] = [];
+      let recording: Float32Array[] = [];
+      let speaking = false;
+      let speechFrames = 0;
+      let silenceFrames = 0;
+      let emitted = false;
+
+      this.processor.onaudioprocess = (event) => {
+        if (emitted) return;
+        const raw = event.inputBuffer.getChannelData(0);
+        event.outputBuffer.getChannelData(0).fill(0);
+        const pcm16k = actualRate === 16000 ? new Float32Array(raw) : downsampleFloat32(raw, actualRate, 16000);
+        const rms = computeRms(pcm16k);
+
+        const gate = Math.max(0.015, this.noiseFloor * 2.15);
+        if (!speaking && rms < gate) {
+          this.noiseFloor = this.noiseFloor * 0.94 + rms * 0.06;
+          this.noiseFloor = Math.max(0.004, Math.min(0.075, this.noiseFloor));
+        }
+        this.backgroundNoisy = this.noiseFloor > 0.022;
+
+        if (!speaking) {
+          preRoll.push(pcm16k);
+          if (preRoll.length > 4) preRoll.shift();
+
+          if (rms >= gate) {
+            speechFrames += 1;
+            if (speechFrames >= 2) {
+              speaking = true;
+              silenceFrames = 0;
+              recording = [...preRoll];
+              callbacks.onSpeechStart?.();
+            }
+          } else {
+            speechFrames = 0;
+          }
+        } else {
+          recording.push(pcm16k);
+          if (rms >= gate * 0.85) {
+            silenceFrames = 0;
+          } else {
+            silenceFrames += 1;
+          }
+
+          // ~700ms pause (11 frames @ 64ms) or ~11s max single turn
+          if (silenceFrames >= 11 || recording.length >= 170) {
+            emitted = true;
+            const wavB64 = encodeFloat32ChunksToWavBase64(recording, 16000);
+            callbacks.onUtteranceWav(wavB64);
+          }
+        }
+      };
+
+      return true;
+    } catch {
+      this.stop();
+      return false;
+    }
+  }
+
+  getInputLevel(): number {
+    if (!this.analyser || !this.timeBuf) return 0;
+    this.analyser.getByteTimeDomainData(this.timeBuf);
+    let sumSq = 0;
+    for (let i = 0; i < this.timeBuf.length; i += 1) {
+      const v = (this.timeBuf[i] - 128) / 128;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / this.timeBuf.length);
+    const aboveFloor = Math.max(0, rms - this.noiseFloor * 1.15);
+    return Math.min(1, aboveFloor * 5.2);
+  }
+
+  fillFrequencyBins(target: Uint8Array): boolean {
+    if (!this.analyser || !this.freqBuf) return false;
+    this.analyser.getByteFrequencyData(this.freqBuf);
+    const len = Math.min(target.length, this.freqBuf.length);
+    const floorGate = this.backgroundNoisy ? 42 : 16;
+    for (let i = 0; i < len; i += 1) {
+      target[i] = Math.max(0, this.freqBuf[i] - floorGate);
+    }
+    return true;
+  }
+
+  stop(): void {
+    if (this.processor) {
+      this.processor.disconnect();
+      this.processor.onaudioprocess = null;
+      this.processor = null;
+    }
+    if (this.muteSink) {
+      this.muteSink.disconnect();
+      this.muteSink = null;
+    }
     if (this.analyser) {
       this.analyser.disconnect();
       this.analyser = null;

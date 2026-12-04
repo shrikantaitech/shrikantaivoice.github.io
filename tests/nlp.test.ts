@@ -6,6 +6,8 @@ import {
   parsePreferredSlot,
 } from '../server/clinicNlp.ts';
 import { runStaticClinicTurn } from '../src/utils/staticDemoEngine.ts';
+import { mapLangToSarvam, mapSarvamLangToApp } from '../server/sarvamClient.ts';
+import { encodeFloat32ChunksToWavBase64 } from '../src/utils/audioEngine.ts';
 import { signWebhookPayload } from '../server/crypto.ts';
 import { handler as lambdaHandler } from '../infra/aws/lambda/leadWebhookHandler.ts';
 
@@ -110,5 +112,20 @@ describe('Multi-Language Clinic NLP & AWS Lambda Handler', () => {
       body,
     });
     expect(badRes.statusCode).toBe(401);
+  });
+
+  it('maps languages cleanly for Sarvam AI Bulbul v3 & Saaras v4 and produces valid RIFF WAV', () => {
+    expect(mapLangToSarvam('mr')).toEqual({ languageCode: 'mr-IN', speaker: 'priya' });
+    expect(mapLangToSarvam('hi')).toEqual({ languageCode: 'hi-IN', speaker: 'priya' });
+    expect(mapLangToSarvam('en')).toEqual({ languageCode: 'en-IN', speaker: 'priya' });
+    expect(mapSarvamLangToApp('mr-IN')).toBe('mr');
+    expect(mapSarvamLangToApp('hi-IN')).toBe('hi');
+    expect(mapSarvamLangToApp('en-IN')).toBe('en');
+
+    const wavB64 = encodeFloat32ChunksToWavBase64([new Float32Array([0, 0.25, -0.25, 0])], 16000);
+    const wavBuf = Buffer.from(wavB64, 'base64');
+    expect(wavBuf.toString('ascii', 0, 4)).toBe('RIFF');
+    expect(wavBuf.toString('ascii', 8, 12)).toBe('WAVE');
+    expect(wavBuf.length).toBe(44 + 8);
   });
 });
