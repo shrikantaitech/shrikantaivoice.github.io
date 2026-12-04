@@ -91,19 +91,19 @@ export function parsePreferredSlot(raw: string, openHour: number, closeHour: num
 
 export function getUrgentHandoverMessage(lang: LanguageCode, clinic: ClinicConfig): string {
   if (lang === 'hi') {
-    return `आपको तकलीफ़ हो रही है, इसका मुझे खेद है। मैं चिकित्सा सलाह नहीं दे सकती, इसलिए यह तुरंत हमारे स्टाफ को सौंप रही हूँ। कृपया अभी ${clinic.clinicPhone} पर कॉल करें। आपातकाल हो तो नज़दीकी अस्पताल जाइए।`;
+    return `अरेरे, सुनकर बहुत बुरा लगा कि आपको इतनी तकलीफ़ हो रही है। मैं अभी तुरंत हमारे स्टाफ से बात करवा रही हूँ — कृपया अभी ${clinic.clinicPhone} पर कॉल करें, या ज़रूरत लगे तो पास के अस्पताल जाएं।`;
   }
   if (lang === 'mr') {
-    return `तुम्हाला त्रास होत आहे, याबद्दल मला खेद आहे. मी वैद्यकीय सल्ला देऊ शकत नाही, म्हणून हे लगेच आमच्या स्टाफकडे सोपवत आहे. कृपया आत्ता ${clinic.clinicPhone} वर कॉल करा. आणीबाणी असल्यास जवळच्या रुग्णालयात जा.`;
+    return `अरेरे, तुम्हाला खूपच त्रास होतोय असं दिसतंय! मी आत्ताच आमच्या क्लिनिकच्या टीमला सांगतेय — कृपया लगेच ${clinic.clinicPhone} वर कॉल करा, किंवा खूप इमर्जन्सी वाटली तर जवळच्या हॉस्पिटलमध्ये जा.`;
   }
-  return `I am sorry you are in discomfort. I cannot give medical advice, so I am handing this straight to our clinical staff right away. Please call ${clinic.clinicPhone} now, or visit the nearest hospital if it is an emergency.`;
+  return `Oh, I am so sorry you are in severe discomfort. I am escalating this straight to our clinic desk right now — please call ${clinic.clinicPhone} immediately, or head to the nearest hospital if it is an emergency.`;
 }
 
 const MARATHI_WORDING_RE =
-  /(\bmarathi\b|\bmarathit\b|मराठी|\bmala\b|\bmaza\b|\bmazha\b|\bmazi\b|\btumhi\b|\baahe\b|\baahet\b|\bdukh(at|to|toy|ta)\b|\bdaat\b|\budya\b|\bsakali\b|\bsandhyakali\b|\bdupari\b|\bhoy\b|\bnako\b|\bkadhi\b|\bkevha\b|\bpahije\b|\bhavi\b|\bhavay\b|\bboluya\b|\bsanga\b|\bkrupaya\b|\bmadhe\b|\bmadhye\b|मला|माझे|माझं|तुम्ही|दुखत|दुखतोय|उद्या|सकाळी|संध्याकाळी|दुपारी|होय|नाही|आहे|आहेत|कधी|केव्हा|पाहिजे|हवी|बोला|बोलूया)/i;
+  /(\bmarathi\b|\bmarathit\b|मराठी|\bmala\b|\bmaza\b|\bmazha\b|\bmazi\b|\btumhi\b|\baahe\b|\baahet\b|\bdukh(at|to|toy|ta)\b|\bdaat\b|\budya\b|\bsakali\b|\bsandhyakali\b|\bdupari\b|\bhoy\b|\bnako\b|\bkadhi\b|\bkevha\b|\bpahije\b|\bhavi\b|\bhavay\b|\bboluya\b|\bsanga\b|\bkrupaya\b|\bmadhe\b|\bmadhye\b|\bkiti\b|\bkuthe\b|\bkay\b|\bchalel\b|\bkashi\b|\bkasa\b|\bahes\b|\byaychay\b|\bkaraychay\b|मला|माझे|माझं|तुम्ही|दुखत|दुखतोय|उद्या|सकाळी|संध्याकाळी|दुपारी|होय|नाही|आहे|आहेत|कधी|केव्हा|पाहिजे|हवी|बोला|बोलूया|किती|कुठे|काय|चालेल|कशी|कसा|आहेस|करायचंय|यायचंय)/i;
 
 const HINDI_WORDING_RE =
-  /(\bhindi\b|\bhindee\b|हिंदी|हिन्दी|\bmujhe\b|\bmera\b|\bmeri\b|\baap\b|\bhoon\b|\bhun\b|\bdard\b|\bdaant\b|\bsubah\b|\bshaam\b|\bdopahar\b|\bhaan\b|\bnahin\b|\bchahiye\b|\bkaro\b|\bbatao\b|\bboliye\b|\bbataiye\b|\bkripya\b|\bkitna\b|\bkitni\b|\bkab\b|\bkahan\b|\bbaje\b|\bmein\b|मुझे|मेरा|मेरी|आप|हूँ|हूं|दर्द|कल|सुबह|शाम|दोपहर|हाँ|हां|नहीं|चाहिए|बताइए|बताओ|बोलिए|कितना|कितने|कब|कहाँ|बजे)/i;
+  /(\bhindi\b|\bhindee\b|हिंदी|हिन्दी|\bmujhe\b|\bmera\b|\bmeri\b|\baap\b|\bhoon\b|\bhun\b|\bdard\b|\bdaant\b|\bsubah\b|\bshaam\b|\bdopahar\b|\bhaan\b|\bnahin\b|\bchahiye\b|\bkaro\b|\bbatao\b|\bboliye\b|\bbataiye\b|\bkripya\b|\bkitna\b|\bkitni\b|\bkitne\b|\bkab\b|\bkahan\b|\bbaje\b|\bmein\b|\bkaise\b|\bkya\b|\bchalta\b|मुझे|मेरा|मेरी|आप|हूँ|हूं|दर्द|कल|सुबह|शाम|दोपहर|हाँ|हां|नहीं|चाहिए|बताइए|बताओ|बोलिए|कितना|कितने|कब|कहाँ|बजे|कैसे|क्या)/i;
 
 const ENGLISH_EXPLICIT_RE = /(\benglish\b|\binglish\b|अंग्रेजी|इंग्रजी|इंग्लिश)/i;
 
@@ -120,12 +120,36 @@ export function detectPreferredLanguage(raw: string): LanguageCode | null {
   if (MARATHI_WORDING_RE.test(t)) return 'mr';
   if (HINDI_WORDING_RE.test(t)) return 'hi';
 
-  // Clear English sentence/clinical wording cue (excluding bare greetings like "hello"/"hi" so language prompt isn't skipped)
-  if (/[a-z]{2,}/i.test(t) && /\b(pain|tooth|toothache|ache|teeth|clean|cleaning|braces|checkup|appointment|book|slot|today|tomorrow|morning|evening|afternoon|fee|fees|timings|hours|open|address|location|please|need|want)\b/i.test(t)) {
+  // Clear English sentence/question/clinical wording cue (excluding bare greetings like "hello"/"hi")
+  if (
+    /[a-z]{2,}/i.test(t) &&
+    /\b(pain|tooth|toothache|ache|teeth|clean|cleaning|braces|root|canal|cavity|checkup|appointment|book|slot|today|tomorrow|morning|evening|afternoon|fee|fees|cost|price|timings|hours|open|sunday|address|location|doctor|please|need|want|how|what|when|where|who|can|do)\b/i.test(
+      t,
+    )
+  ) {
     return 'en';
   }
 
   return null;
+}
+
+/**
+ * Returns a LanguageCode ONLY if the utterance is purely selecting a language (e.g. "Marathi", "मराठीत बोला", "Hindi please")
+ * without also asking a clinical/FAQ question or giving booking details that need an immediate Gemini answer.
+ */
+export function isPureLanguageChoice(raw: string): LanguageCode | null {
+  const chosen = detectPreferredLanguage(raw);
+  if (!chosen) return null;
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
+    .replace(/\b(ok|okay|yes|please|ji|ha|haan|hoy|speak|talk|in|bola|boluya|karo|mein|madhe|language|prefer)\b/gi, ' ')
+    .replace(/(मराठीत|हिंदीत|इंग्रजीत|जी|होय|हो|कृपया|बोला|बोलूया|बात|करें|करते|हैं|मध्ये|में)/g, ' ')
+    .replace(/(\benglish\b|\bhindi\b|\bmarathi\b|\bmarathit\b|इंग्लिश|इंग्रजी|हिंदी|हिन्दी|मराठी)/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.length <= 3 ? chosen : null;
 }
 
 export function detectTurnLanguage(raw: string, fallback: LanguageCode): LanguageCode {
@@ -135,11 +159,11 @@ export function detectTurnLanguage(raw: string, fallback: LanguageCode): Languag
 
 export function getLanguageConfirmReply(lang: LanguageCode): string {
   if (lang === 'hi') {
-    return 'जी बिल्कुल, हम हिंदी में बात करते हैं। बताइए, आज क्या तकलीफ़ है या किसलिए आना चाहते हैं?';
+    return 'जी बिल्कुल, हम हिंदी में बात करते हैं! बताइए, आज मैं आपकी क्या मदद कर सकती हूँ?';
   }
   if (lang === 'mr') {
-    return 'हो नक्की, आपण मराठीत बोलूया! सांगा, आज दातांचा काय त्रास होतोय किंवा कशासाठी अपॉइंटमेंट हवीय?';
+    return 'हो नक्की, आपण मराठीत बोलूया! सांगा ना, आज दातांचा काही त्रास आहे की अपॉइंटमेंट किंवा माहिती हवीय?';
   }
-  return "Of course, let's speak in English! Tell me, what brings you in or how can I help today?";
+  return "Of course, let's speak in English! Tell me, how can I help you today?";
 }
 

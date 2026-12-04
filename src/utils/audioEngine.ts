@@ -124,37 +124,37 @@ export class VoiceAudioPipeline {
     }
 
     if (!this.outputPreGain || !this.compressor || !this.limiter || !this.outputMakeupGain) {
-      // Broadcast vocal clarity chain: strip muddy low rumble -> boost 2.6kHz vocal presence -> compress -> brickwall-limit loud & crisp
+      // Crystal-clear broadcast vocal chain: clean low-cut -> 2.8kHz consonant articulation -> transparent leveling -> clean headroom limiter (no harsh overdrive)
       this.outputHighPass = this.outputCtx.createBiquadFilter();
       this.outputHighPass.type = 'highpass';
-      this.outputHighPass.frequency.value = 95;
+      this.outputHighPass.frequency.value = 85;
       this.outputHighPass.Q.value = 0.707;
 
       this.outputPresence = this.outputCtx.createBiquadFilter();
       this.outputPresence.type = 'peaking';
-      this.outputPresence.frequency.value = 2600;
-      this.outputPresence.Q.value = 1.05;
-      this.outputPresence.gain.value = 4.5;
+      this.outputPresence.frequency.value = 2800;
+      this.outputPresence.Q.value = 0.9;
+      this.outputPresence.gain.value = 3.2;
 
       this.outputPreGain = this.outputCtx.createGain();
-      this.outputPreGain.gain.value = 3.2;
+      this.outputPreGain.gain.value = 1.55;
 
       this.compressor = this.outputCtx.createDynamicsCompressor();
-      this.compressor.threshold.value = -20;
-      this.compressor.knee.value = 12;
-      this.compressor.ratio.value = 6;
-      this.compressor.attack.value = 0.002;
-      this.compressor.release.value = 0.14;
+      this.compressor.threshold.value = -14;
+      this.compressor.knee.value = 10;
+      this.compressor.ratio.value = 3.0;
+      this.compressor.attack.value = 0.005;
+      this.compressor.release.value = 0.16;
 
       this.outputMakeupGain = this.outputCtx.createGain();
-      this.outputMakeupGain.gain.value = 1.55;
+      this.outputMakeupGain.gain.value = 1.28;
 
       this.limiter = this.outputCtx.createDynamicsCompressor();
-      this.limiter.threshold.value = -2.2;
-      this.limiter.knee.value = 0;
-      this.limiter.ratio.value = 20;
-      this.limiter.attack.value = 0.001;
-      this.limiter.release.value = 0.05;
+      this.limiter.threshold.value = -1.0;
+      this.limiter.knee.value = 2;
+      this.limiter.ratio.value = 12;
+      this.limiter.attack.value = 0.002;
+      this.limiter.release.value = 0.06;
 
       this.outputHighPass.connect(this.outputPresence);
       this.outputPresence.connect(this.outputPreGain);
@@ -326,10 +326,10 @@ export class VoiceAudioPipeline {
     src.connect(this.outputHighPass);
 
     const now = outCtx.currentTime;
-    // 85ms initial jitter cushion prevents network variance from breaking mid-sentence playback
+    // 32ms initial jitter cushion keeps start snappy while smoothing chunk boundaries
     const startAt =
-      this.activeSources.length === 0 || this.nextStartTime <= now + 0.008
-        ? now + 0.085
+      this.activeSources.length === 0 || this.nextStartTime <= now + 0.006
+        ? now + 0.032
         : this.nextStartTime;
     src.start(startAt);
     this.nextStartTime = startAt + buffer.duration;
@@ -730,7 +730,7 @@ export class MicUtteranceCapturer {
 
         if (!speaking) {
           preRoll.push(pcm16k);
-          if (preRoll.length > 5) preRoll.shift();
+          if (preRoll.length > 4) preRoll.shift();
 
           const requiredFrames = this.minVadThreshold >= 0.012 ? 2 : 1;
           if (rms >= gate) {
@@ -753,10 +753,11 @@ export class MicUtteranceCapturer {
             silenceFrames += 1;
           }
 
-          // ~900ms pause (14 frames @ 64ms) or ~11s max turn
-          if (silenceFrames >= 14 || recording.length >= 170) {
-            // Ignore brief mic clicks (< 450ms) and continue listening smoothly
-            if (recording.length < 7) {
+          // Snappy ~512ms end-of-speech pause (8 frames @ 64ms) after substantive speech, or 640ms (10 frames) for brief phrases
+          const pauseLimit = recording.length >= 12 ? 8 : 10;
+          if (silenceFrames >= pauseLimit || recording.length >= 165) {
+            // Ignore brief mic clicks (< 400ms) and continue listening smoothly
+            if (recording.length < 6) {
               speaking = false;
               silenceFrames = 0;
               recording = [];

@@ -27,6 +27,7 @@ import {
   extractIndianMobile,
   getLanguageConfirmReply,
   getUrgentHandoverMessage,
+  isPureLanguageChoice,
   parsePreferredSlot,
 } from './server/clinicNlp.ts';
 import { signWebhookPayload } from './server/crypto.ts';
@@ -274,7 +275,253 @@ app.post('/api/auth/oauth/token', async (req, res) => {
   res.status(400).json({ error: 'unsupported_grant_type' });
 });
 
-/* ==================== VOICE AI TURN API (GEMINI 4 HYDROGEN) ==================== */
+/* ==================== SHARED TURN + TTS PIPELINE ==================== */
+interface ClinicTurnInput {
+  sessionId: string;
+  lang: LanguageCode;
+  step: ReceptionistStep;
+  userText: string;
+  history: Array<{ role: 'user' | 'model'; text: string }>;
+  clinic: ClinicConfig;
+  currentTicket: {
+    name?: string;
+    phone?: string;
+    reason?: string;
+    slotText?: string;
+  };
+}
+
+function normalizeClinicConfig(rawClinic: Record<string, unknown> | undefined): ClinicConfig {
+  return {
+    clinicId: String(rawClinic?.clinicId || 'smile-dental-pune').slice(0, 60),
+    clinicName: String(rawClinic?.clinicName || 'Smile Dental Care').slice(0, 60),
+    clinicWhatsApp: String(rawClinic?.clinicWhatsApp || '917066100748').slice(0, 20),
+    clinicPhone: String(rawClinic?.clinicPhone || '+91 70661 00748').slice(0, 24),
+    consultFee: String(rawClinic?.consultFee || '₹300').slice(0, 20),
+    address: String(rawClinic?.address || 'Kothrud, Pune').slice(0, 80),
+    openHour: Number(rawClinic?.openHour || 10),
+    closeHour: Number(rawClinic?.closeHour || 20),
+  };
+}
+
+async function processClinicTurn(input: ClinicTurnInput) {
+  const t0 = performance.now();
+  const { sessionId, lang, step, userText, history, clinic, currentTicket } = input;
+
+  // Sub-5ms deterministic safety guardrail check before calling LLM
+  if (detectUrgency(userText)) {
+    const detectedLang = detectPreferredLanguage(userText) ?? lang;
+    const latencyMs = Math.max(2, Math.round(performance.now() - t0));
+    const replyText = getUrgentHandoverMessage(detectedLang, clinic);
+    const ticket = upsertTicket({
+      id: sessionId,
+      clinicId: clinic.clinicId,
+      clinicName: clinic.clinicName,
+      language: detectedLang,
+      patientName: currentTicket.name,
+      mobile: currentTicket.phone,
+      reason: currentTicket.reason || userText.slice(0, 120),
+      preferredSlot: currentTicket.slotText,
+      urgent: true,
+      status: 'escalated',
+      latencyMs,
+    });
+
+    const escLog = appendTelemetryLog({
+      sessionId,
+      eventType: 'triage_escalation',
+      language: detectedLang,
+      latencyMs,
+      ttfbMs: latencyMs,
+      statusCode: 200,
+      message: `Deterministic clinical guardrail triggered urgent staff handover in ${latencyMs}ms`,
+      encrypted: true,
+    });
+    broadcastTicketUpdate(ticket);
+    broadcastTelemetry('log:new', escLog);
+    broadcastTelemetry('analytics:update', getAnalyticsSnapshot());
+
+    return {
+      replyText,
+      step: 'handover' as ReceptionistStep,
+      urgent: true,
+      extracted: { reason: ticket.reason },
+      latencyMs,
+      ttfbMs: latencyMs,
+      engine: 'safety-guardrail' as const,
+      ticket,
+    };
+  }
+
+  // Step 1: Confirm English, Hindi, or Marathi when the caller ONLY picks a language;
+  // if they already asked a question or shared details in that first utterance, let Gemini answer it directly!
+  if (step === 'language') {
+    const pureLang = isPureLanguageChoice(userText);
+    if (pureLang) {
+      const latencyMs = Math.max(3, Math.round(performance.now() - t0));
+      const ticket = upsertTicket({
+        id: sessionId,
+        clinicId: clinic.clinicId,
+        clinicName: clinic.clinicName,
+        language: pureLang,
+        patientName: currentTicket.name,
+        mobile: currentTicket.phone,
+        reason: currentTicket.reason,
+        preferredSlot: currentTicket.slotText,
+        status: 'in_progress',
+        latencyMs,
+      });
+      broadcastTicketUpdate(ticket);
+      const turnLog = recordTurnTelemetry({
+        sessionId,
+        language: pureLang,
+        latencyMs,
+        ttfbMs: latencyMs,
+        message: `Caller confirmed language (${pureLang}) in ${latencyMs}ms`,
+      });
+      broadcastTelemetry('log:new', turnLog);
+      broadcastTelemetry('analytics:update', getAnalyticsSnapshot());
+
+      return {
+        replyText: getLanguageConfirmReply(pureLang),
+        step: 'reason' as ReceptionistStep,
+        urgent: false,
+        extracted: {},
+        latencyMs,
+        ttfbMs: latencyMs,
+        engine: 'gemini-2.5-flash' as const,
+        ticket,
+      };
+    }
+
+    const inferredLang = detectPreferredLanguage(userText);
+    if (!inferredLang) {
+      const latencyMs = Math.max(3, Math.round(performance.now() - t0));
+      const ticket = upsertTicket({
+        id: sessionId,
+        clinicId: clinic.clinicId,
+        clinicName: clinic.clinicName,
+        language: lang,
+        patientName: currentTicket.name,
+        mobile: currentTicket.phone,
+        reason: currentTicket.reason,
+        preferredSlot: currentTicket.slotText,
+        status: 'in_progress',
+        latencyMs,
+      });
+      broadcastTicketUpdate(ticket);
+      return {
+        replyText: "Sorry, I didn't catch that — would you prefer English, Hindi, or Marathi?",
+        step: 'language' as ReceptionistStep,
+        urgent: false,
+        extracted: {},
+        latencyMs,
+        ttfbMs: latencyMs,
+        engine: 'gemini-2.5-flash' as const,
+        ticket,
+      };
+    }
+  }
+
+  const turnLang = detectTurnLanguage(userText, lang);
+  const effectiveStep: ReceptionistStep = step === 'language' ? 'reason' : step;
+  const aiResult = await runFastVoiceTurn({
+    clinic,
+    lang: turnLang,
+    step: effectiveStep,
+    history,
+    userText,
+    currentTicket,
+  });
+
+  const finalLang: LanguageCode = aiResult.detectedLanguage ?? turnLang;
+
+  // Deterministic phone & slot validation assist
+  const parsedPhone = extractIndianMobile(aiResult.extracted.phone || userText);
+  const parsedSlot = aiResult.extracted.slotText
+    ? parsePreferredSlot(aiResult.extracted.slotText, clinic.openHour, clinic.closeHour)
+    : effectiveStep === 'slot'
+      ? parsePreferredSlot(userText, clinic.openHour, clinic.closeHour)
+      : null;
+
+  const finalPhone = parsedPhone ?? currentTicket.phone;
+  const finalSlot = parsedSlot?.displayText ?? aiResult.extracted.slotText ?? currentTicket.slotText;
+  const finalName = aiResult.extracted.name ?? currentTicket.name;
+  const finalReason = aiResult.extracted.reason ?? currentTicket.reason;
+
+  const ticket = upsertTicket({
+    id: sessionId,
+    clinicId: clinic.clinicId,
+    clinicName: clinic.clinicName,
+    language: finalLang,
+    patientName: finalName,
+    mobile: finalPhone,
+    reason: finalReason,
+    preferredSlot: finalSlot,
+    urgent: aiResult.urgent,
+    status: aiResult.urgent
+      ? 'escalated'
+      : aiResult.extracted.confirmed || aiResult.nextStep === 'done'
+        ? 'confirmed'
+        : 'in_progress',
+    latencyMs: aiResult.latencyMs,
+  });
+
+  const turnLog = recordTurnTelemetry({
+    sessionId,
+    language: finalLang,
+    latencyMs: aiResult.latencyMs,
+    ttfbMs: aiResult.ttfbMs,
+    message: `Gemini 2.5 Flash (${finalLang}) responded · TTFB ${aiResult.ttfbMs}ms · Total ${aiResult.latencyMs}ms`,
+  });
+  broadcastTicketUpdate(ticket);
+  broadcastTelemetry('log:new', turnLog);
+  broadcastTelemetry('analytics:update', getAnalyticsSnapshot());
+
+  return {
+    replyText: aiResult.replyText,
+    step: aiResult.nextStep,
+    urgent: aiResult.urgent,
+    extracted: {
+      name: finalName,
+      phone: finalPhone,
+      reason: finalReason,
+      slotText: finalSlot,
+      confirmed: aiResult.extracted.confirmed,
+    },
+    latencyMs: aiResult.latencyMs,
+    ttfbMs: aiResult.ttfbMs,
+    engine: 'gemini-2.5-flash' as const,
+    ticket,
+  };
+}
+
+async function streamTtsWithFallback(
+  text: string,
+  lang: LanguageCode,
+  onChunk: (chunk: string) => void,
+): Promise<boolean> {
+  let emitted = false;
+  if (isSarvamConfigured()) {
+    try {
+      await streamSarvamTts(text, lang, (chunk) => {
+        emitted = true;
+        onChunk(chunk);
+      });
+    } catch {
+      // Fall through to Gemini Indian-style TTS if Sarvam key is invalid or temporarily unreachable
+    }
+  }
+  if (!emitted) {
+    await streamNaturalTts(text, lang, (chunk) => {
+      emitted = true;
+      onChunk(chunk);
+    });
+  }
+  return emitted;
+}
+
+/* ==================== VOICE AI TURN API (GEMINI 2.5 FLASH) ==================== */
 app.post('/api/voice/turn', async (req, res) => {
   const t0 = performance.now();
   try {
@@ -285,183 +532,66 @@ app.post('/api/voice/turn', async (req, res) => {
     const userText = typeof body.userText === 'string' ? body.userText.trim() : '';
     const history = Array.isArray(body.history) ? body.history.slice(-10) : [];
     const currentTicket = body.currentTicket ?? {};
-    const clinic: ClinicConfig = {
-      clinicId: String(body.clinic?.clinicId || 'smile-dental-pune').slice(0, 60),
-      clinicName: String(body.clinic?.clinicName || 'Smile Dental Care').slice(0, 60),
-      clinicWhatsApp: String(body.clinic?.clinicWhatsApp || '917066100748').slice(0, 20),
-      clinicPhone: String(body.clinic?.clinicPhone || '+91 70661 00748').slice(0, 24),
-      consultFee: String(body.clinic?.consultFee || '₹300').slice(0, 20),
-      address: String(body.clinic?.address || 'Kothrud, Pune').slice(0, 80),
-      openHour: Number(body.clinic?.openHour || 10),
-      closeHour: Number(body.clinic?.closeHour || 20),
-    };
+    const clinic = normalizeClinicConfig(body.clinic);
+    const streamAudio = Boolean(body.streamAudio);
 
     if (!userText) {
       res.status(400).json({ error: 'empty_input', message: 'Provide userText.' });
       return;
     }
 
-    // Sub-5ms deterministic safety guardrail check before calling LLM
-    if (detectUrgency(userText)) {
-      const detectedLang = detectPreferredLanguage(userText) ?? lang;
-      const latencyMs = Math.max(2, Math.round(performance.now() - t0));
-      const replyText = getUrgentHandoverMessage(detectedLang, clinic);
-      const ticket = upsertTicket({
-        id: sessionId,
-        clinicId: clinic.clinicId,
-        clinicName: clinic.clinicName,
-        language: detectedLang,
-        patientName: currentTicket.name,
-        mobile: currentTicket.phone,
-        reason: currentTicket.reason || userText.slice(0, 120),
-        preferredSlot: currentTicket.slotText,
-        urgent: true,
-        status: 'escalated',
-        latencyMs,
-      });
-
-      const escLog = appendTelemetryLog({
+    if (!streamAudio) {
+      const result = await processClinicTurn({
         sessionId,
-        eventType: 'triage_escalation',
-        language: detectedLang,
-        latencyMs,
-        ttfbMs: latencyMs,
-        statusCode: 200,
-        message: `Deterministic clinical guardrail triggered urgent staff handover in ${latencyMs}ms`,
-        encrypted: true,
+        lang,
+        step,
+        userText,
+        history,
+        clinic,
+        currentTicket,
       });
-      broadcastTicketUpdate(ticket);
-      broadcastTelemetry('log:new', escLog);
-      broadcastTelemetry('analytics:update', getAnalyticsSnapshot());
-
-      res.json({
-        replyText,
-        step: 'handover',
-        urgent: true,
-        extracted: { reason: ticket.reason },
-        latencyMs,
-        ttfbMs: latencyMs,
-        engine: 'safety-guardrail',
-        ticket,
-      });
+      res.json(result);
       return;
     }
 
-    // Step 1: Confirm English, Hindi, or Marathi before starting clinical conversation
-    if (step === 'language') {
-      const chosenLang = detectPreferredLanguage(userText);
-      const activeLang: LanguageCode = chosenLang ?? lang;
-      const nextStep: ReceptionistStep = chosenLang ? 'reason' : 'language';
-      const replyText = chosenLang
-        ? getLanguageConfirmReply(chosenLang)
-        : "Sorry, I didn't catch that — would you prefer English, Hindi, or Marathi?";
-      const latencyMs = Math.max(3, Math.round(performance.now() - t0));
+    // Single-round-trip NDJSON stream: turn metadata + audio chunks back-to-back
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.flushHeaders?.();
 
-      const ticket = upsertTicket({
-        id: sessionId,
-        clinicId: clinic.clinicId,
-        clinicName: clinic.clinicName,
-        language: activeLang,
-        patientName: currentTicket.name,
-        mobile: currentTicket.phone,
-        reason: currentTicket.reason,
-        preferredSlot: currentTicket.slotText,
-        status: 'in_progress',
-        latencyMs,
-      });
-      broadcastTicketUpdate(ticket);
-
-      if (chosenLang) {
-        const turnLog = recordTurnTelemetry({
-          sessionId,
-          language: activeLang,
-          latencyMs,
-          ttfbMs: latencyMs,
-          message: `Caller confirmed language (${activeLang}) in ${latencyMs}ms`,
-        });
-        broadcastTelemetry('log:new', turnLog);
-        broadcastTelemetry('analytics:update', getAnalyticsSnapshot());
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+    const writeNdjson = (payload: unknown) => {
+      if (!clientClosed && !res.writableEnded) {
+        res.write(`${JSON.stringify(payload)}\n`);
       }
+    };
 
-      res.json({
-        replyText,
-        step: nextStep,
-        urgent: false,
-        extracted: {},
-        latencyMs,
-        ttfbMs: latencyMs,
-        engine: 'gemini-4-hydrogen',
-        ticket,
-      });
-      return;
-    }
-
-    const turnLang = detectTurnLanguage(userText, lang);
-    const aiResult = await runFastVoiceTurn({
-      clinic,
-      lang: turnLang,
+    const result = await processClinicTurn({
+      sessionId,
+      lang,
       step,
-      history,
       userText,
+      history,
+      clinic,
       currentTicket,
     });
+    writeNdjson({ type: 'turn', result });
 
-    const finalLang: LanguageCode = aiResult.detectedLanguage ?? turnLang;
+    if (!clientClosed && result.replyText) {
+      try {
+        await streamTtsWithFallback(result.replyText, result.ticket.language, (chunk) => {
+          writeNdjson({ type: 'audio', chunk });
+        });
+      } catch {
+        // Client falls back to browser TTS if server TTS fails
+      }
+    }
 
-    // Deterministic phone & slot validation assist
-    const parsedPhone = extractIndianMobile(aiResult.extracted.phone || userText);
-    const parsedSlot = aiResult.extracted.slotText
-      ? parsePreferredSlot(aiResult.extracted.slotText, clinic.openHour, clinic.closeHour)
-      : step === 'slot'
-        ? parsePreferredSlot(userText, clinic.openHour, clinic.closeHour)
-        : null;
-
-    const finalPhone = parsedPhone ?? currentTicket.phone;
-    const finalSlot = parsedSlot?.displayText ?? aiResult.extracted.slotText ?? currentTicket.slotText;
-    const finalName = aiResult.extracted.name ?? currentTicket.name;
-    const finalReason = aiResult.extracted.reason ?? currentTicket.reason;
-
-    const ticket = upsertTicket({
-      id: sessionId,
-      clinicId: clinic.clinicId,
-      clinicName: clinic.clinicName,
-      language: finalLang,
-      patientName: finalName,
-      mobile: finalPhone,
-      reason: finalReason,
-      preferredSlot: finalSlot,
-      urgent: aiResult.urgent,
-      status: aiResult.urgent ? 'escalated' : aiResult.extracted.confirmed || aiResult.nextStep === 'done' ? 'confirmed' : 'in_progress',
-      latencyMs: aiResult.latencyMs,
-    });
-
-    const turnLog = recordTurnTelemetry({
-      sessionId,
-      language: finalLang,
-      latencyMs: aiResult.latencyMs,
-      ttfbMs: aiResult.ttfbMs,
-      message: `Gemini 2.5 Flash (${finalLang}) responded · TTFB ${aiResult.ttfbMs}ms · Total ${aiResult.latencyMs}ms`,
-    });
-    broadcastTicketUpdate(ticket);
-    broadcastTelemetry('log:new', turnLog);
-    broadcastTelemetry('analytics:update', getAnalyticsSnapshot());
-
-    res.json({
-      replyText: aiResult.replyText,
-      step: aiResult.nextStep,
-      urgent: aiResult.urgent,
-      extracted: {
-        name: finalName,
-        phone: finalPhone,
-        reason: finalReason,
-        slotText: finalSlot,
-        confirmed: aiResult.extracted.confirmed,
-      },
-      latencyMs: aiResult.latencyMs,
-      ttfbMs: aiResult.ttfbMs,
-      engine: 'gemini-2.5-flash',
-      ticket,
-    });
+    writeNdjson({ type: 'done' });
+    if (!res.writableEnded) res.end();
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Voice AI processing error';
     const errLog = appendTelemetryLog({
@@ -474,7 +604,107 @@ app.post('/api/voice/turn', async (req, res) => {
       encrypted: false,
     });
     broadcastTelemetry('log:new', errLog);
-    res.status(500).json({ error: 'gemini_error', message });
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'gemini_error', message });
+    } else if (!res.writableEnded) {
+      res.write(`${JSON.stringify({ type: 'error', error: message })}\n`);
+      res.end();
+    }
+  }
+});
+
+/* ==================== UNIFIED SINGLE-ROUND-TRIP VOICE CONVERSE (STT -> NLU -> TTS) ==================== */
+app.post('/api/voice/converse', express.json({ limit: '3mb' }), async (req, res) => {
+  const t0 = performance.now();
+  const body = req.body ?? {};
+  const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64 : '';
+  if (!audioBase64 || audioBase64.length > 2_800_000) {
+    res.status(400).json({ error: 'invalid_audio', message: 'Provide valid WAV audio under 2.5MB.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.flushHeaders?.();
+
+  let clientClosed = false;
+  req.on('close', () => {
+    clientClosed = true;
+  });
+  const writeNdjson = (payload: unknown) => {
+    if (!clientClosed && !res.writableEnded) {
+      res.write(`${JSON.stringify(payload)}\n`);
+    }
+  };
+
+  try {
+    let stt: { transcript: string; language: LanguageCode | null } | null = null;
+    if (isSarvamConfigured()) {
+      try {
+        stt = await transcribeSarvamStt(audioBase64);
+      } catch {
+        stt = null;
+      }
+    }
+    if (!stt) {
+      stt = await transcribeAudioWithGemini(audioBase64);
+    }
+
+    const transcript = (stt.transcript || '').trim();
+    writeNdjson({ type: 'transcript', transcript, language: stt.language });
+
+    if (!transcript || clientClosed) {
+      writeNdjson({ type: 'done' });
+      if (!res.writableEnded) res.end();
+      return;
+    }
+
+    const sessionId = typeof body.sessionId === 'string' && body.sessionId ? body.sessionId : crypto.randomUUID();
+    const bodyLang: LanguageCode = body.lang === 'hi' || body.lang === 'mr' ? body.lang : 'en';
+    const effectiveLang: LanguageCode = stt.language ?? bodyLang;
+    const step: ReceptionistStep = body.step || 'reason';
+    const history = Array.isArray(body.history) ? body.history.slice(-10) : [];
+    const currentTicket = body.currentTicket ?? {};
+    const clinic = normalizeClinicConfig(body.clinic);
+    const wantAudio = body.wantAudio !== false;
+
+    const result = await processClinicTurn({
+      sessionId,
+      lang: effectiveLang,
+      step,
+      userText: transcript,
+      history,
+      clinic,
+      currentTicket,
+    });
+    writeNdjson({ type: 'turn', result });
+
+    if (wantAudio && !clientClosed && result.replyText) {
+      try {
+        await streamTtsWithFallback(result.replyText, result.ticket.language, (chunk) => {
+          writeNdjson({ type: 'audio', chunk });
+        });
+      } catch {
+        // Client falls back to browser TTS cleanly if audio stream fails
+      }
+    }
+
+    writeNdjson({ type: 'done' });
+    if (!res.writableEnded) res.end();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Voice converse error';
+    const errLog = appendTelemetryLog({
+      sessionId: 'api-voice-converse',
+      eventType: 'error',
+      language: 'en',
+      latencyMs: Math.round(performance.now() - t0),
+      statusCode: 502,
+      message,
+      encrypted: false,
+    });
+    broadcastTelemetry('log:new', errLog);
+    writeNdjson({ type: 'error', error: message });
+    if (!res.writableEnded) res.end();
   }
 });
 
@@ -502,23 +732,7 @@ app.post('/api/voice/tts', async (req, res) => {
   };
 
   try {
-    let emitted = false;
-    if (isSarvamConfigured()) {
-      try {
-        await streamSarvamTts(text, lang, (chunk) => {
-          emitted = true;
-          emitChunk(chunk);
-        });
-      } catch {
-        // Fall through to Gemini natural voice if Sarvam key is invalid or temporarily unreachable
-      }
-    }
-    if (!emitted && !clientClosed) {
-      await streamNaturalTts(text, lang, (chunk) => {
-        emitted = true;
-        emitChunk(chunk);
-      });
-    }
+    await streamTtsWithFallback(text, lang, emitChunk);
     if (!res.writableEnded) res.end();
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'TTS streaming error';

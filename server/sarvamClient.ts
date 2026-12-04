@@ -79,7 +79,8 @@ export async function streamSarvamTts(
         target_language_code: languageCode,
         model: 'bulbul:v3',
         speaker,
-        pace: 1.02,
+        pace: 1.05,
+        temperature: 0.55,
         speech_sample_rate: 24000,
         output_audio_codec: 'linear16',
       }),
@@ -90,7 +91,8 @@ export async function streamSarvamTts(
       const reader = streamRes.body.getReader();
       let pending: Buffer = Buffer.alloc(0);
       let emittedAny = false;
-      const MIN_CHUNK_BYTES = 3200; // ~66ms per emitted frame to eliminate tiny-frame jitter
+      const FIRST_CHUNK_BYTES = 1600; // ~33ms for near-instant first audio playback
+      const MIN_CHUNK_BYTES = 3200; // ~66ms steady frames after first emission
 
       while (true) {
         const { value, done } = await reader.read();
@@ -98,7 +100,8 @@ export async function streamSarvamTts(
         if (!value || value.byteLength === 0) continue;
 
         pending = pending.length > 0 ? Buffer.concat([pending, Buffer.from(value)]) : Buffer.from(value);
-        if (pending.length >= MIN_CHUNK_BYTES) {
+        const threshold = emittedAny ? MIN_CHUNK_BYTES : FIRST_CHUNK_BYTES;
+        if (pending.length >= threshold) {
           // Keep 2-byte Int16 sample alignment across chunk boundaries
           const evenLen = pending.length - (pending.length % 2);
           if (evenLen > 0) {
@@ -132,7 +135,8 @@ export async function streamSarvamTts(
         target_language_code: languageCode,
         model: 'bulbul:v3',
         speaker,
-        pace: 1.02,
+        pace: 1.05,
+        temperature: 0.55,
         speech_sample_rate: 24000,
         output_audio_codec: 'wav',
       }),

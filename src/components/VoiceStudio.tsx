@@ -69,7 +69,7 @@ const LANG_COPY: Record<
   mr: {
     code: 'mr-IN',
     label: 'मराठी',
-    greet: (c) => `नमस्कार! मी अदिती बोलतेय ${c} मधून. सांगा, आज मी तुम्हाला कशी मदत करू शकते?`,
+    greet: (c) => `नमस्कार! मी अदिती बोलतेय ${c} मधून. सांगा ना, आज दातांचा काही त्रास आहे की अपॉइंटमेंट हवीय?`,
     reasons: ['दात दुखतोय', 'दातांची स्वच्छता', 'ब्रेसेसची माहिती', 'सामान्य तपासणी'],
     slots: ['उद्या सकाळी 11:00 AM', 'उद्या संध्याकाळी 5:00 PM', 'आज संध्याकाळी 6:00 PM'],
     yes: 'होय, निश्चित करा',
@@ -366,36 +366,166 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
 
             const sttCtrl = new AbortController();
             sttAbortRef.current = sttCtrl;
+            const myToken = ++speakTokenRef.current;
+
+            const pipeline = audioRef.current ?? new VoiceAudioPipeline();
+            audioRef.current = pipeline;
+            pipeline.unlockOutput();
+            pipeline.interruptOutput();
+
+            let streamDone = false;
+            let gotAudioChunk = false;
+            let shouldListenAfter = true;
+            let replyText = '';
+            let gotTranscript = false;
+            let gotTurnResult = false;
+
+            const finishTurnStream = () => {
+              if (myToken !== speakTokenRef.current) return;
+              isSpeakingRef.current = false;
+              if (!callActiveRef.current) return;
+              if (shouldListenAfter && !usingWsVoiceRef.current) {
+                startBrowserListening();
+              } else {
+                setOrbMode('idle');
+              }
+            };
+
+            pipeline.setOnPlaybackDrain(() => {
+              if (streamDone) {
+                finishTurnStream();
+              }
+            });
+
             void (async () => {
               try {
-                const res = await fetch(`${apiBase}/api/voice/stt`, {
+                const curTicket = ticketRef.current;
+                const res = await fetch(`${apiBase}/api/voice/converse`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ audioBase64: base64Wav }),
+                  body: JSON.stringify({
+                    audioBase64: base64Wav,
+                    sessionId: sessionIdRef.current,
+                    lang: langRef.current,
+                    step: stepRef.current,
+                    history: historyRef.current,
+                    clinic,
+                    wantAudio: soundOnRef.current,
+                    currentTicket: {
+                      name: curTicket.name,
+                      phone: curTicket.phone,
+                      reason: curTicket.reason,
+                      slotText: curTicket.slot,
+                    },
+                  }),
                   signal: sttCtrl.signal,
                 });
-                if (!res.ok) {
-                  throw new Error(`Server STT ${res.status}`);
+                if (!res.ok || !res.body) {
+                  throw new Error(`Voice converse ${res.status}`);
                 }
-                const data = (await res.json()) as {
-                  transcript?: string;
-                  language?: LanguageCode | null;
-                };
-                if (!callActiveRef.current || isSpeakingRef.current) return;
-                const transcript = (data.transcript || '').trim();
-                if (transcript) {
-                  if (data.language) {
-                    langRef.current = data.language;
-                    setLang(data.language);
+
+                const reader = res.body.getReader();
+                const decoder = new TextDecoder();
+                let carry = '';
+                while (true) {
+                  const { value, done } = await reader.read();
+                  if (done) break;
+                  if (!callActiveRef.current || myToken !== speakTokenRef.current) return;
+
+                  carry += decoder.decode(value, { stream: true });
+                  const lines = carry.split('\n');
+                  carry = lines.pop() ?? '';
+                  for (const line of lines) {
+                    const trimmed = line.trim();
+                    if (!trimmed) continue;
+                    const evt = JSON.parse(trimmed) as {
+                      type?: string;
+                      transcript?: string;
+                      language?: LanguageCode | null;
+                      result?: VoiceTurnResult;
+                      chunk?: string;
+                      error?: string;
+                    };
+
+                    if (evt.type === 'transcript') {
+                      const cleanTr = (evt.transcript || '').trim();
+                      if (cleanTr) {
+                        gotTranscript = true;
+                        if (evt.language) {
+                          langRef.current = evt.language;
+                          setLang(evt.language);
+                        }
+                        appendLog('user', cleanTr);
+                        setStatusText('Aditi is replying…');
+                        setOrbMode('speaking');
+                      }
+                    } else if (evt.type === 'turn' && evt.result) {
+                      gotTurnResult = true;
+                      const data = evt.result;
+                      if (data.ticket.language) {
+                        langRef.current = data.ticket.language;
+                        setLang(data.ticket.language);
+                      }
+                      if (data.step !== 'language') {
+                        langConfirmedRef.current = true;
+                        setLangConfirmed(true);
+                      }
+                      replyText = data.replyText;
+                      appendLog('agent', data.replyText);
+                      stepRef.current = data.step;
+                      setStep(data.step);
+                      setTicket({
+                        id: data.ticket.id,
+                        name: data.ticket.patientName,
+                        phone: data.ticket.mobile,
+                        reason: data.ticket.reason,
+                        slot: data.ticket.preferredSlot,
+                        urgent: data.ticket.urgent,
+                        status: data.ticket.status,
+                      });
+                      onTicketUpdated?.(data.ticket);
+                      shouldListenAfter = data.step !== 'done' && data.step !== 'handover';
+                      if (!shouldListenAfter) {
+                        setStatusText(data.urgent ? 'Handed to clinic staff.' : 'Booking request ready.');
+                      } else {
+                        setStatusText('Aditi is speaking…');
+                      }
+                      isSpeakingRef.current = true;
+                      setOrbMode('speaking');
+                    } else if (evt.type === 'audio' && evt.chunk) {
+                      if (soundOnRef.current) {
+                        gotAudioChunk = true;
+                        setOrbMode('speaking');
+                        pipeline.playPcm24kChunk(evt.chunk);
+                      }
+                    } else if (evt.type === 'error') {
+                      throw new Error(evt.error || 'Voice converse stream error');
+                    }
                   }
-                  void sendTurnRef.current(transcript);
-                } else {
-                  startBrowserListening();
+                }
+
+                streamDone = true;
+                if (!gotTranscript) {
+                  isSpeakingRef.current = false;
+                  if (callActiveRef.current) {
+                    startBrowserListening();
+                  }
+                  return;
+                }
+                if (!gotTurnResult) {
+                  throw new Error('No turn result');
+                }
+                if (!gotAudioChunk) {
+                  speakBrowserTts(replyText, shouldListenAfter);
+                } else if (!pipeline.isPlayingOutput()) {
+                  finishTurnStream();
                 }
               } catch (err) {
                 if (err instanceof DOMException && err.name === 'AbortError') return;
-                // Fall back to Web Speech API only if server STT fails
-                useServerSttRef.current = false;
+                isSpeakingRef.current = false;
+                if (!gotTranscript) {
+                  useServerSttRef.current = false;
+                }
                 if (callActiveRef.current && !isSpeakingRef.current) {
                   startBrowserListening();
                 }
@@ -515,13 +645,15 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       const vl = v.lang.replace('_', '-').toLowerCase();
       const name = v.name.toLowerCase();
       let s = 0;
-      if (vl === bcp) s += 100;
-      else if (vl.startsWith(short)) s += 60;
-      else if (langCode === 'mr' && vl.startsWith('hi')) s += 45;
+      if (vl === bcp) s += 130;
+      else if (vl.endsWith('-in')) s += 95;
+      else if (vl.startsWith(short)) s += 45;
+      else if (langCode === 'mr' && vl.startsWith('hi')) s += 70;
       else return -1;
 
-      if (/natural|neural|online|google|enhanced|premium/.test(name)) s += 40;
-      if (/neerja|swara|heera|lekha|aditi|samantha|karen|veena|kalpana|aarohi/.test(name)) s += 25;
+      if (/india|indian|हिन्दी|मराठी/.test(name)) s += 55;
+      if (/natural|neural|online|google|enhanced|premium/.test(name)) s += 35;
+      if (/neerja|swara|heera|lekha|aditi|veena|kalpana|aarohi|kavya|priya|ananya/.test(name)) s += 45;
       if (/female|woman/.test(name)) s += 10;
       if (/espeak|mbrola/.test(name)) s -= 40;
       return s;
@@ -789,165 +921,17 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     stepRef.current = 'language';
     setStep('language');
 
-    const introGreeting = `Hi! This is Aditi from ${clinic.clinicName}. Would you prefer English, Hindi, or Marathi?`;
+    const introGreeting = `Namaste! This is Aditi from ${clinic.clinicName}. Would you prefer English, Hindi, or Marathi?`;
 
-    if (!backendAvailable || sarvamEnabled) {
-      usingWsVoiceRef.current = false;
-      const pipeline = audioRef.current ?? new VoiceAudioPipeline();
-      audioRef.current = pipeline;
-      pipeline.unlockOutput();
-      appendLog('agent', introGreeting);
-      setStatusText('Aditi is speaking…');
-      speakNaturalResponse(introGreeting, true);
-      return;
-    }
-
-    usingWsVoiceRef.current = true;
-    setStatusText('Connecting voice…');
-
-    const wsOrigin = apiBase
-      ? apiBase.replace(/^http/, 'ws')
-      : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
-    const params = new URLSearchParams({
-      lang: 'en',
-      langConfirmed: 'false',
-      clinicId: clinic.clinicId,
-      clinicName: clinic.clinicName,
-      clinicPhone: clinic.clinicPhone,
-      consultFee: clinic.consultFee,
-      address: clinic.address,
-      openHour: String(clinic.openHour),
-      closeHour: String(clinic.closeHour),
-    });
-    const ws = new WebSocket(`${wsOrigin}/ws/voice?${params.toString()}`);
-    wsRef.current = ws;
-
-    const audio = new VoiceAudioPipeline();
-    audioRef.current = audio;
-    audio.setOnPlaybackDrain(() => {
-      if (callActiveRef.current && usingWsVoiceRef.current) {
-        setOrbMode('listening');
-        setStatusText('Listening… speak anytime, tap a button, or type.');
-      }
-    });
-
-    const switchToBrowserTwoWayFallback = () => {
-      if (!usingWsVoiceRef.current || !callActiveRef.current) return;
-      usingWsVoiceRef.current = false;
-      audio.stopAll();
-      audioRef.current = null;
-      if (historyRef.current.length > 0) {
-        // Keep active call state intact and seamlessly hand mic over to continuous server STT
-        startBrowserListening();
-        return;
-      }
-      const fallbackPrompt = langConfirmedRef.current
-        ? LANG_COPY[langRef.current].greet(clinic.clinicName)
-        : introGreeting;
-      appendLog('agent', fallbackPrompt);
-      setStatusText('Aditi is speaking…');
-      speakNaturalResponse(fallbackPrompt, true);
-    };
-
-    ws.onmessage = (evt) => {
-      const msg = JSON.parse(evt.data) as {
-        type?: string;
-        data?: string;
-        text?: string;
-        message?: string;
-        nextStep?: ReceptionistStep;
-        langConfirmed?: boolean;
-        ticket?: FrontDeskTicket;
-      };
-
-      if (msg.type === 'ready') {
-        setStatusText('Aditi is connecting voice…');
-        if (!audio.isPlayingOutput()) {
-          setOrbMode('listening');
-        }
-      } else if (msg.type === 'audio' && msg.data) {
-        if (soundOnRef.current) {
-          setOrbMode('speaking');
-          setStatusText('Aditi is speaking…');
-          audio.playPcm24kChunk(msg.data);
-        }
-      } else if (msg.type === 'interrupted') {
-        audio.interruptOutput();
-        setOrbMode('listening');
-        setStatusText('Listening… speak anytime.');
-      } else if (msg.type === 'input_transcript' && msg.text) {
-        appendLog('user', msg.text, true);
-      } else if (msg.type === 'output_transcript' && msg.text) {
-        appendLog('agent', msg.text, true);
-        if (!audio.isPlayingOutput()) {
-          setOrbMode('listening');
-          setStatusText('Listening… speak anytime, tap a button, or type.');
-        }
-      } else if (msg.type === 'ticket' && msg.ticket) {
-        const t = msg.ticket;
-        if (t.language) {
-          langRef.current = t.language;
-          setLang(t.language);
-        }
-        if (msg.langConfirmed) {
-          langConfirmedRef.current = true;
-          setLangConfirmed(true);
-        }
-        if (msg.nextStep) {
-          stepRef.current = msg.nextStep;
-          setStep(msg.nextStep);
-        }
-        setTicket({
-          id: t.id,
-          name: t.patientName,
-          phone: t.mobile,
-          reason: t.reason,
-          slot: t.preferredSlot,
-          urgent: t.urgent,
-          status: t.status,
-        });
-        onTicketUpdated?.(t);
-      } else if (msg.type === 'urgent' && msg.message) {
-        appendLog('agent', msg.message);
-        if (msg.ticket) {
-          if (msg.ticket.language) {
-            langRef.current = msg.ticket.language;
-            setLang(msg.ticket.language);
-            langConfirmedRef.current = true;
-            setLangConfirmed(true);
-          }
-          setTicket((prev) => ({
-            ...prev,
-            urgent: true,
-            status: 'escalated',
-            reason: msg.ticket?.reason || prev.reason,
-          }));
-          onTicketUpdated?.(msg.ticket);
-        }
-      } else if (msg.type === 'error') {
-        switchToBrowserTwoWayFallback();
-      }
-    };
-
-    ws.onerror = () => {
-      switchToBrowserTwoWayFallback();
-    };
-
-    ws.onclose = () => {
-      if (callActiveRef.current && usingWsVoiceRef.current) {
-        switchToBrowserTwoWayFallback();
-      }
-    };
-
-    try {
-      await audio.startMic((b64) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'audio', audio: b64 }));
-        }
-      }, vadThresholdRef.current);
-    } catch {
-      switchToBrowserTwoWayFallback();
-    }
+    // Route all active calls through our single-round-trip Indian voice pipeline (Sarvam Bulbul v3 + Saaras v4 / Gemini 2.5 Flash + Kore en-IN/hi-IN/mr-IN)
+    void sarvamEnabled;
+    usingWsVoiceRef.current = false;
+    const pipeline = audioRef.current ?? new VoiceAudioPipeline();
+    audioRef.current = pipeline;
+    pipeline.unlockOutput();
+    appendLog('agent', introGreeting);
+    setStatusText('Aditi is speaking…');
+    speakNaturalResponse(introGreeting, true);
   };
 
   const sendTurn = useCallback(
@@ -1021,6 +1005,11 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       }
 
       try {
+        const useCombinedStream = soundOnRef.current;
+        const turnController = new AbortController();
+        ttsAbortRef.current = turnController;
+        const myToken = ++speakTokenRef.current;
+
         const res = await fetch(`${apiBase}/api/voice/turn`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1031,6 +1020,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
             userText: clean,
             history: historyRef.current,
             clinic,
+            streamAudio: useCombinedStream,
             currentTicket: {
               name: curTicket.name,
               phone: curTicket.phone,
@@ -1038,8 +1028,9 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
               slotText: curTicket.slot,
             },
           }),
+          signal: turnController.signal,
         });
-        const data = (await res.json()) as VoiceTurnResult;
+
         if (!res.ok) {
           isSpeakingRef.current = false;
           setOrbMode('idle');
@@ -1053,39 +1044,141 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
           return;
         }
 
-        if (data.ticket.language) {
-          langRef.current = data.ticket.language;
-          setLang(data.ticket.language);
+        if (!useCombinedStream || !res.body) {
+          const data = (await res.json()) as VoiceTurnResult;
+          if (data.ticket.language) {
+            langRef.current = data.ticket.language;
+            setLang(data.ticket.language);
+          }
+          if (data.step !== 'language') {
+            langConfirmedRef.current = true;
+            setLangConfirmed(true);
+          }
+          appendLog('agent', data.replyText);
+          stepRef.current = data.step;
+          setStep(data.step);
+          setTicket({
+            id: data.ticket.id,
+            name: data.ticket.patientName,
+            phone: data.ticket.mobile,
+            reason: data.ticket.reason,
+            slot: data.ticket.preferredSlot,
+            urgent: data.ticket.urgent,
+            status: data.ticket.status,
+          });
+          onTicketUpdated?.(data.ticket);
+          const shouldContinueListening =
+            !usingWsVoiceRef.current && data.step !== 'done' && data.step !== 'handover';
+          speakNaturalResponse(data.replyText, shouldContinueListening);
+          if (data.step === 'done' || data.step === 'handover') {
+            setStatusText(data.urgent ? 'Handed to clinic staff.' : 'Booking request ready.');
+          } else {
+            setStatusText('Aditi is speaking…');
+          }
+          return;
         }
-        if (data.step !== 'language') {
-          langConfirmedRef.current = true;
-          setLangConfirmed(true);
-        }
-        appendLog('agent', data.replyText);
-        stepRef.current = data.step;
-        setStep(data.step);
 
-        setTicket({
-          id: data.ticket.id,
-          name: data.ticket.patientName,
-          phone: data.ticket.mobile,
-          reason: data.ticket.reason,
-          slot: data.ticket.preferredSlot,
-          urgent: data.ticket.urgent,
-          status: data.ticket.status,
+        const pipeline = audioRef.current ?? new VoiceAudioPipeline();
+        audioRef.current = pipeline;
+        pipeline.unlockOutput();
+        pipeline.interruptOutput();
+
+        let streamDone = false;
+        let gotAudioChunk = false;
+        let shouldContinueListening = true;
+        let replyText = '';
+        let gotTurn = false;
+
+        const finishTurnAudio = () => {
+          if (myToken !== speakTokenRef.current) return;
+          isSpeakingRef.current = false;
+          if (!callActiveRef.current) return;
+          if (shouldContinueListening && !usingWsVoiceRef.current) {
+            startBrowserListening();
+          } else {
+            setOrbMode('idle');
+          }
+        };
+
+        pipeline.setOnPlaybackDrain(() => {
+          if (streamDone) {
+            finishTurnAudio();
+          }
         });
-        onTicketUpdated?.(data.ticket);
 
-        const shouldContinueListening =
-          !usingWsVoiceRef.current && data.step !== 'done' && data.step !== 'handover';
-        speakNaturalResponse(data.replyText, shouldContinueListening);
-
-        if (data.step === 'done' || data.step === 'handover') {
-          setStatusText(data.urgent ? 'Handed to clinic staff.' : 'Booking request ready.');
-        } else {
-          setStatusText('Aditi is speaking…');
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let carry = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (!callActiveRef.current || myToken !== speakTokenRef.current) return;
+          carry += decoder.decode(value, { stream: true });
+          const lines = carry.split('\n');
+          carry = lines.pop() ?? '';
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            const evt = JSON.parse(trimmed) as {
+              type?: string;
+              result?: VoiceTurnResult;
+              chunk?: string;
+              error?: string;
+            };
+            if (evt.type === 'turn' && evt.result) {
+              gotTurn = true;
+              const data = evt.result;
+              if (data.ticket.language) {
+                langRef.current = data.ticket.language;
+                setLang(data.ticket.language);
+              }
+              if (data.step !== 'language') {
+                langConfirmedRef.current = true;
+                setLangConfirmed(true);
+              }
+              replyText = data.replyText;
+              appendLog('agent', data.replyText);
+              stepRef.current = data.step;
+              setStep(data.step);
+              setTicket({
+                id: data.ticket.id,
+                name: data.ticket.patientName,
+                phone: data.ticket.mobile,
+                reason: data.ticket.reason,
+                slot: data.ticket.preferredSlot,
+                urgent: data.ticket.urgent,
+                status: data.ticket.status,
+              });
+              onTicketUpdated?.(data.ticket);
+              shouldContinueListening =
+                !usingWsVoiceRef.current && data.step !== 'done' && data.step !== 'handover';
+              isSpeakingRef.current = true;
+              setOrbMode('speaking');
+              if (data.step === 'done' || data.step === 'handover') {
+                setStatusText(data.urgent ? 'Handed to clinic staff.' : 'Booking request ready.');
+              } else {
+                setStatusText('Aditi is speaking…');
+              }
+            } else if (evt.type === 'audio' && evt.chunk) {
+              if (soundOnRef.current) {
+                gotAudioChunk = true;
+                setOrbMode('speaking');
+                pipeline.playPcm24kChunk(evt.chunk);
+              }
+            } else if (evt.type === 'error') {
+              throw new Error(evt.error || 'Voice turn error');
+            }
+          }
         }
-      } catch {
+
+        streamDone = true;
+        if (gotTurn && !gotAudioChunk) {
+          speakBrowserTts(replyText, shouldContinueListening);
+        } else if (gotTurn && !pipeline.isPlayingOutput()) {
+          finishTurnAudio();
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         isSpeakingRef.current = false;
         setOrbMode('idle');
         setStatusText('Connection lost. Please try again.');

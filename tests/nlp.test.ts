@@ -3,6 +3,7 @@ import {
   detectPreferredLanguage,
   detectUrgency,
   extractIndianMobile,
+  isPureLanguageChoice,
   parsePreferredSlot,
 } from '../server/clinicNlp.ts';
 import { runStaticClinicTurn } from '../src/utils/staticDemoEngine.ts';
@@ -19,6 +20,8 @@ describe('Multi-Language Clinic NLP & AWS Lambda Handler', () => {
     expect(detectPreferredLanguage('mala daat dukhto aahe')).toBe('mr');
     expect(detectPreferredLanguage('mujhe kal subah appointment chahiye')).toBe('hi');
     expect(detectPreferredLanguage('hello')).toBeNull();
+    expect(isPureLanguageChoice('मराठीत बोला')).toBe('mr');
+    expect(isPureLanguageChoice('Marathi madhe bola, root canal chi fee kiti ahe?')).toBeNull();
 
     const clinic = {
       clinicId: 'smile-dental-pune',
@@ -54,6 +57,17 @@ describe('Multi-Language Clinic NLP & AWS Lambda Handler', () => {
     });
     expect(mixedFaqTurn.ticket.language).toBe('hi');
     expect(mixedFaqTurn.replyText).toContain('पता');
+
+    const mrServiceTurn = runStaticClinicTurn({
+      sessionId: 'sess-lang-1',
+      lang: 'mr',
+      step: 'reason',
+      userText: 'तुमच्याकडे रूट कनाल आणि दात साफ करणे होतं का?',
+      clinic,
+      currentTicket: {},
+    });
+    expect(mrServiceTurn.ticket.language).toBe('mr');
+    expect(mrServiceTurn.replyText).toContain('रूट कनाल');
 
     const romanMrTurn = runStaticClinicTurn({
       sessionId: 'sess-lang-1',

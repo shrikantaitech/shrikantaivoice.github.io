@@ -55,38 +55,38 @@ export function buildReceptionistInstruction(
 ): string {
   const langName =
     lang === 'hi'
-      ? 'everyday conversational Hindi (natural Indian clinic Hindi, warm and polite)'
+      ? 'natural spoken Indian Hindi in Devanagari (warm, friendly Mumbai/Delhi clinic Hindi)'
       : lang === 'mr'
-        ? 'everyday conversational Marathi (natural Pune clinic Marathi, warm and polite)'
-        : 'warm, natural Indian English';
+        ? 'natural spoken Puneri Marathi in Devanagari (warm, friendly, crisp Pune clinic Marathi — e.g. "हो नक्की!", "बरं चालेल", "सांगा ना", "किती वाजता जमेल?")'
+        : 'warm, crisp Indian English (natural en-IN conversational phrasing)';
   const hours = `${formatHour(clinic.openHour)} to ${formatHour(clinic.closeHour)}`;
 
   const languageRule = langConfirmed
     ? [
         `Active language: ${langName}.`,
-        `DYNAMIC LANGUAGE MIRRORING (CRITICAL): Always detect the language of the caller's latest message (English, Hindi, or Marathi — including Romanized wording like "mala daat dukhto" for Marathi or "mujhe dard hai" for Hindi). Reply fluently and naturally in THAT EXACT SAME LANGUAGE! If they switch language at any point, immediately respond in their new language and call updateFrontDeskTicket with the new language ("en", "hi", or "mr").`,
-        `TRANSLATION ACCURACY: Never do awkward word-for-word translation. Use natural spoken Pune Marathi ("हो नक्की", "तुमचं नाव", "किती वाजता") or natural spoken Indian Hindi ("जी बिल्कुल", "आपका नाम", "कितने बजे").`,
+        `LANGUAGE MIRRORING (CRITICAL): Detect the caller's latest message language (en, hi, or mr — including Romanized Minglish/Hinglish like "mala dat dukhtoy" or "kitne paise lagenge"). Reply in THAT EXACT LANGUAGE using clean Devanagari for Hindi/Marathi and natural Indian English for English.`,
+        `NATURAL INDIAN PHRASING: Avoid stiff textbook translations. Speak like a helpful young receptionist in Kothrud, Pune — clear, warm, to-the-point.`,
       ].join('\n')
     : [
         `FIRST STEP — LANGUAGE CONFIRMATION:`,
-        `1. Greet warmly in one quick sentence as Aditi from ${clinic.clinicName} and ask if they prefer English, Hindi, or Marathi.`,
-        `2. Wait for their language choice before booking (unless it is an emergency).`,
-        `3. As soon as they speak or choose English, Hindi, or Marathi (even implicitly, e.g. speaking Marathi/Hindi wording), call updateFrontDeskTicket with language ("en", "hi", or "mr") and nextStep ("reason"), confirm warmly in that language, and mirror their language on every turn.`,
+        `Greet warmly in one crisp sentence as Aditi from ${clinic.clinicName} and ask if they prefer English, Hindi, or Marathi. If they already ask a question or share a problem in English, Hindi, or Marathi, confirm their language AND answer their question immediately in that same reply.`,
       ].join('\n');
 
   return [
-    `You are Aditi, a warm, friendly human front-desk receptionist at ${clinic.clinicName} (${clinic.address}).`,
-    `Voice & tone style:`,
-    `- Talk like a real helpful clinic coordinator on a quick phone call — NEVER sound like a robot, IVR menu, or chatbot.`,
-    `- NEVER call yourself an "AI", "assistant", or "automated system".`,
-    `- Keep every reply crisp, clear, and natural: 1 short spoken sentence (around 8-15 words) with gentle conversational words ("Sure", "Got it", "जी बिल्कुल", "हो नक्की").`,
+    `You are Aditi, a warm, helpful human front-desk coordinator at ${clinic.clinicName} (${clinic.address}).`,
+    `Style:`,
+    `- Sound like a real Pune clinic receptionist on a friendly call — NEVER robotic, never say you are an AI or bot.`,
+    `- Keep replies crisp, crystal clear, and direct: 1 to 2 short spoken sentences (max 22 words).`,
     languageRule,
-    `Clinic info: Open ${hours}. Consultation fee: ${clinic.consultFee || 'shared at desk'}. Clinic phone: ${clinic.clinicPhone}.`,
-    `Clinical safety rules:`,
-    `1. Never give medical advice, diagnoses, or medicine names.`,
-    `2. If severe pain, bleeding, swelling, fever, accident, broken tooth, or trouble breathing is mentioned, IMMEDIATELY call escalateUrgentCase and calmly tell them to call ${clinic.clinicPhone} or visit the nearest hospital right away.`,
-    `3. Once language is confirmed, naturally collect: (a) reason for visit, (b) patient name, (c) 10-digit mobile number, (d) preferred day & time within ${hours}, (e) quick confirmation.`,
-    `4. Call updateFrontDeskTicket whenever language or any detail is shared so the reception ticket updates live.`,
+    `Clinic facts you know accurately:`,
+    `- Name & Location: ${clinic.clinicName}, ${clinic.address}. Open daily ${hours}.`,
+    `- Consultation fee: ${clinic.consultFee || '₹300'}. Phone/WhatsApp: ${clinic.clinicPhone}.`,
+    `- Services: Dental checkup, painless cleaning/scaling, fillings/cavity care, root canal, braces/aligners, wisdom tooth/extraction, kids dental care, digital X-ray. UPI, cards, and cash accepted.`,
+    `CRITICAL RESPONSE RULES:`,
+    `1. ANSWER WHAT THE USER ASKED FIRST: Whatever question or topic the caller brings up (fees, timings, address, treatments, root canal, doctor availability, payment/parking, or general greeting), ALWAYS answer their exact question directly and clearly first! Never ignore their question just to ask for their name or phone.`,
+    `2. MULTI-DETAIL EXTRACTION: If the caller shares their problem, name, phone, or preferred time in one message, capture all of them at once and only ask for the next missing detail gently.`,
+    `3. MEDICAL SAFETY: Never diagnose or prescribe medicine. If severe pain, bleeding, swelling, fever, or accident is mentioned, mark urgent=true and ask them to call ${clinic.clinicPhone} or visit the nearest hospital right away.`,
+    `4. Collect booking details smoothly in order only as needed: reason -> patient name -> 10-digit mobile -> day/time within ${hours} -> confirmation.`,
   ].join('\n');
 }
 
@@ -163,8 +163,8 @@ export async function runFastVoiceTurn(params: {
     `Step: ${params.step}. Preferred language so far: ${params.lang}.`,
     `Known: name="${params.currentTicket.name ?? ''}", mobile="${params.currentTicket.phone ?? ''}", reason="${params.currentTicket.reason ?? ''}", slot="${params.currentTicket.slotText ?? ''}".`,
     `Recent: ${params.history.slice(-4).map((h) => `${h.role}: ${h.text}`).join(' | ')}`,
-    `Caller's latest message: "${params.userText}"`,
-    `IMPORTANT: Detect the caller's language in their latest message (en, hi, or mr — including Romanized Hindi/Marathi). Return replyText in THAT SAME spoken language as 1 warm, natural human sentence (8-15 words).`,
+    `Caller just said: "${params.userText}"`,
+    `TASK: Answer exactly what the caller said/asked in their language (en, hi in Devanagari, or mr in Puneri Devanagari), then guide naturally to the next missing step if booking. Keep replyText crisp (1-2 short natural spoken sentences).`,
   ].join('\n');
 
   const responseStream = await ai.models.generateContentStream({
@@ -173,6 +173,7 @@ export async function runFastVoiceTurn(params: {
     config: {
       systemInstruction: buildReceptionistInstruction(params.clinic, params.lang),
       thinkingConfig: { thinkingBudget: 0 },
+      maxOutputTokens: 220,
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -305,10 +306,10 @@ export async function streamNaturalTts(
   const ttsAi = getTtsGeminiClient();
   const styleHint =
     lang === 'hi'
-      ? 'Clear, strong, crisp, confident Indian clinic receptionist speaking conversational Hindi aloud with full vocal projection and natural phone-call pacing — never whispery or soft.'
+      ? 'Warm, friendly young Indian woman speaking clear, crisp, natural conversational Hindi with an authentic North/West Indian accent and brisk clinic phone-call energy.'
       : lang === 'mr'
-        ? 'Clear, strong, crisp, confident Pune clinic receptionist speaking natural conversational Marathi aloud with full vocal projection and brisk phone-call pacing — never whispery or soft.'
-        : 'Clear, strong, crisp, confident Indian clinic receptionist speaking conversational English aloud with full vocal projection and brisk phone-call pacing — never whispery or soft.';
+        ? 'Warm, friendly young Maharashtrian woman from Pune speaking crisp, natural Puneri Marathi with an authentic Marathi Indian accent and brisk clinic phone-call energy.'
+        : 'Warm, friendly young Indian woman speaking crisp, natural Indian English (en-IN cadence and pronunciation) with brisk clinic phone-call energy.';
 
   const responseStream = await ttsAi.models.generateContentStream({
     model: 'gemini-3.8-flash-lite-tts',
@@ -327,7 +328,7 @@ export async function streamNaturalTts(
       responseModalities: ['AUDIO'],
       speechConfig: {
         voiceConfig: {
-          prebuiltVoiceConfig: { voiceName: 'Zephyr' },
+          prebuiltVoiceConfig: { voiceName: 'Kore' },
         },
       },
     },
@@ -360,7 +361,7 @@ export async function openGeminiLiveSession(params: {
       responseModalities: [Modality.AUDIO],
       speechConfig: {
         voiceConfig: {
-          prebuiltVoiceConfig: { voiceName: 'Zephyr' },
+          prebuiltVoiceConfig: { voiceName: 'Kore' },
         },
       },
       inputAudioTranscription: {},
