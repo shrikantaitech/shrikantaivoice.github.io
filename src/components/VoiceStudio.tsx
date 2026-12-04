@@ -5,8 +5,10 @@ import {
   PhoneOff,
   Send,
   ShieldAlert,
+  SlidersHorizontal,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type {
   ClinicConfig,
@@ -96,6 +98,20 @@ export function VoiceStudio({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [copiedSummary, setCopiedSummary] = useState(false);
 
+  const DEFAULT_VAD_THRESHOLD = 0.005;
+  const [vadThreshold, setVadThreshold] = useState<number>(() => {
+    if (typeof window === 'undefined') return DEFAULT_VAD_THRESHOLD;
+    try {
+      const saved = Number(window.localStorage.getItem('aditi_vad_threshold'));
+      return Number.isFinite(saved) && saved >= 0.002 && saved <= 0.028
+        ? saved
+        : DEFAULT_VAD_THRESHOLD;
+    } catch {
+      return DEFAULT_VAD_THRESHOLD;
+    }
+  });
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
   const [ticket, setTicket] = useState<{
     id: string;
     name: string;
@@ -160,6 +176,9 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   soundOnRef.current = soundOn;
   const sarvamEnabledRef = useRef(sarvamEnabled);
   sarvamEnabledRef.current = sarvamEnabled;
+
+  const vadThresholdRef = useRef(vadThreshold);
+  vadThresholdRef.current = vadThreshold;
 
   const langRef = useRef(lang);
   langRef.current = lang;
@@ -238,6 +257,16 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     }, 650);
     return () => window.clearInterval(id);
   }, [callActive, orbMode]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('aditi_vad_threshold', String(vadThreshold));
+    } catch {
+      // Ignore storage errors
+    }
+    audioRef.current?.setVadThreshold(vadThreshold);
+    capturerRef.current?.setVadThreshold(vadThreshold);
+  }, [vadThreshold]);
 
   const appendLog = useCallback((who: 'agent' | 'user', text: string, mergeIfSameTurn = false) => {
     const clean = text.trim();
@@ -321,6 +350,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       capturerRef.current = capturer;
       void capturer
         .start({
+          vadThreshold: vadThresholdRef.current,
           onSpeechStart: () => {
             if (callActiveRef.current && capturerRef.current === capturer && !isSpeakingRef.current) {
               setCaption({ who: 'user', text: 'Listening…' });
@@ -914,7 +944,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'audio', audio: b64 }));
         }
-      });
+      }, vadThresholdRef.current);
     } catch {
       switchToBrowserTwoWayFallback();
     }
@@ -1165,6 +1195,19 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                 </div>
                 <button
                   type="button"
+                  onClick={() => setSettingsOpen((v) => !v)}
+                  aria-label="Voice settings"
+                  aria-expanded={settingsOpen}
+                  className={`p-2 rounded-full transition-colors cursor-pointer ${
+                    settingsOpen
+                      ? 'bg-[#0071E3] text-white'
+                      : 'bg-[#F5F5F7] text-[#1D1D1F] hover:bg-[#E8E8ED]'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
                   onClick={() => setSoundOn((v) => !v)}
                   aria-label={soundOn ? 'Turn sound off' : 'Turn sound on'}
                   className="p-2 rounded-full bg-[#F5F5F7] text-[#1D1D1F] hover:bg-[#E8E8ED] transition-colors cursor-pointer"
@@ -1173,6 +1216,63 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                 </button>
               </div>
             </div>
+
+            {settingsOpen && (
+              <div className="mt-3 rounded-2xl bg-[#F5F5F7] border border-black/[0.06] p-3.5 sm:p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#1D1D1F]">Voice settings</span>
+                  <div className="flex items-center gap-2">
+                    {vadThreshold !== DEFAULT_VAD_THRESHOLD && (
+                      <button
+                        type="button"
+                        onClick={() => setVadThreshold(DEFAULT_VAD_THRESHOLD)}
+                        className="text-[11px] font-medium text-[#0071E3] hover:underline cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSettingsOpen(false)}
+                      aria-label="Close voice settings"
+                      className="p-1 rounded-full text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-black/[0.06] transition-colors cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <label htmlFor="vad-threshold-slider" className="font-medium text-[#1D1D1F]">
+                      Voice trigger threshold (VAD)
+                    </label>
+                    <span className="font-mono text-[11px] text-[#0071E3] font-medium tabular-nums">
+                      {vadThreshold <= 0.004
+                        ? 'Quiet room'
+                        : vadThreshold <= 0.011
+                          ? 'Balanced'
+                          : 'Strict filter'}{' '}
+                      · {vadThreshold.toFixed(3)}
+                    </span>
+                  </div>
+                  <input
+                    id="vad-threshold-slider"
+                    type="range"
+                    min={0.002}
+                    max={0.028}
+                    step={0.001}
+                    value={vadThreshold}
+                    onChange={(e) => setVadThreshold(Number(e.target.value))}
+                    className="w-full h-1.5 bg-[#D2D2D7] rounded-full appearance-none cursor-pointer accent-[#0071E3]"
+                  />
+                  <div className="flex justify-between text-[11px] text-[#6E6E73]">
+                    <span>More sensitive</span>
+                    <span>Blocks more background noise</span>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Liquid Orb + Real-Time Mic Waveform + Status */}
             <div className="py-2 sm:py-4">

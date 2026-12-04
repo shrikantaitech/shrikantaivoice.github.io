@@ -79,7 +79,8 @@ export class VoiceAudioPipeline {
   private onDrainCallback: (() => void) | null = null;
 
   // Adaptive ambient noise estimator, speech gate, and echo-suppression guard
-  private noiseFloorRms = 0.009;
+  private noiseFloorRms = 0.004;
+  private minVadThreshold = 0.005;
   private hangoverFrames = 0;
   private echoConfirmCount = 0;
   private playbackEndedAt = 0;
@@ -87,6 +88,11 @@ export class VoiceAudioPipeline {
 
   setOnPlaybackDrain(cb: (() => void) | null): void {
     this.onDrainCallback = cb;
+  }
+
+  setVadThreshold(threshold: number): void {
+    if (!Number.isFinite(threshold)) return;
+    this.minVadThreshold = Math.max(0.002, Math.min(0.03, threshold));
   }
 
   isPlayingOutput(): boolean {
@@ -164,7 +170,10 @@ export class VoiceAudioPipeline {
     return this.outputCtx;
   }
 
-  async startMic(onPcmChunk: (base64Pcm16k: string) => void): Promise<void> {
+  async startMic(onPcmChunk: (base64Pcm16k: string) => void, initialVadThreshold?: number): Promise<void> {
+    if (typeof initialVadThreshold === 'number') {
+      this.setVadThreshold(initialVadThreshold);
+    }
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -241,7 +250,7 @@ export class VoiceAudioPipeline {
 
       // Adaptive noise-floor tracker: only learns when speaker is idle and RMS is below speech threshold
       const echoActive = this.activeSources.length > 0 || performance.now() - this.playbackEndedAt < 280;
-      const speechThreshold = Math.max(0.0045, this.noiseFloorRms * 1.75);
+      const speechThreshold = Math.max(this.minVadThreshold, this.noiseFloorRms * 1.75);
       if (!echoActive && rms < speechThreshold) {
         this.noiseFloorRms = this.noiseFloorRms * 0.94 + rms * 0.06;
         this.noiseFloorRms = Math.max(0.0015, Math.min(0.055, this.noiseFloorRms));
@@ -616,17 +625,27 @@ export class MicUtteranceCapturer {
   private muteSink: GainNode | null = null;
   private freqBuf: Uint8Array<ArrayBuffer> | null = null;
   private timeBuf: Uint8Array<ArrayBuffer> | null = null;
-  private noiseFloor = 0.009;
+  private noiseFloor = 0.004;
+  private minVadThreshold = 0.005;
   private backgroundNoisy = false;
+
+  setVadThreshold(threshold: number): void {
+    if (!Number.isFinite(threshold)) return;
+    this.minVadThreshold = Math.max(0.002, Math.min(0.03, threshold));
+  }
 
   isBackgroundNoisy(): boolean {
     return this.backgroundNoisy;
   }
 
   async start(callbacks: {
+    vadThreshold?: number;
     onSpeechStart?: () => void;
     onUtteranceWav: (base64Wav: string) => void;
   }): Promise<boolean> {
+    if (typeof callbacks.vadThreshold === 'number') {
+      this.setVadThreshold(callbacks.vadThreshold);
+    }
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       return false;
     }
@@ -691,6 +710,7 @@ export class MicUtteranceCapturer {
       const preRoll: Float32Array[] = [];
       let recording: Float32Array[] = [];
       let speaking = false;
+      let triggerFrames = 0;
       let silenceFrames = 0;
       let emitted = false;
 
@@ -701,7 +721,7 @@ export class MicUtteranceCapturer {
         const pcm16k = actualRate === 16000 ? new Float32Array(raw) : downsampleFloat32(raw, actualRate, 16000);
         const rms = computeRms(pcm16k);
 
-        const gate = Math.max(0.0045, this.noiseFloor * 1.75);
+        const gate = Math.max(this.minVadThreshold, this.noiseFloor * 1.75);
         if (!speaking && rms < gate) {
           this.noiseFloor = this.noiseFloor * 0.94 + rms * 0.06;
           this.noiseFloor = Math.max(0.0015, Math.min(0.055, this.noiseFloor));
@@ -712,11 +732,18 @@ export class MicUtteranceCapturer {
           preRoll.push(pcm16k);
           if (preRoll.length > 5) preRoll.shift();
 
+          const requiredFrames = this.minVadThreshold >= 0.012 ? 2 : 1;
           if (rms >= gate) {
-            speaking = true;
-            silenceFrames = 0;
-            recording = [...preRoll];
-            callbacks.onSpeechStart?.();
+            triggerFrames += 1;
+            if (triggerFrames >= requiredFrames) {
+              speaking = true;
+              triggerFrames = 0;
+              silenceFrames = 0;
+              recording = [...preRoll];
+              callbacks.onSpeechStart?.();
+            }
+          } else {
+            triggerFrames = 0;
           }
         } else {
           recording.push(pcm16k);
