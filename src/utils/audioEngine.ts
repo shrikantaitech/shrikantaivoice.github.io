@@ -29,25 +29,95 @@ export function base64Pcm16ToFloat32(base64: string): Float32Array {
   return out;
 }
 
+export function downsampleFloat32(input: Float32Array, inputRate: number, targetRate = 16000): Float32Array {
+  if (inputRate === targetRate || inputRate <= 0) return input;
+  const ratio = inputRate / targetRate;
+  const newLength = Math.max(1, Math.round(input.length / ratio));
+  const result = new Float32Array(newLength);
+  for (let i = 0; i < newLength; i += 1) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = input[Math.min(idx, input.length - 1)];
+    const s1 = input[Math.min(idx + 1, input.length - 1)];
+    result[i] = s0 + (s1 - s0) * frac;
+  }
+  return result;
+}
+
 export class VoiceAudioPipeline {
   private inputCtx: AudioContext | null = null;
   private outputCtx: AudioContext | null = null;
+  private outputGain: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
   private mediaStream: MediaStream | null = null;
   private processor: ScriptProcessorNode | null = null;
+  private muteSink: GainNode | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private analyser: AnalyserNode | null = null;
   private freqBuf: Uint8Array<ArrayBuffer> | null = null;
   private timeBuf: Uint8Array<ArrayBuffer> | null = null;
   private nextStartTime = 0;
   private activeSources: AudioBufferSourceNode[] = [];
+  private onDrainCallback: (() => void) | null = null;
+
+  setOnPlaybackDrain(cb: (() => void) | null): void {
+    this.onDrainCallback = cb;
+  }
+
+  isPlayingOutput(): boolean {
+    return this.activeSources.length > 0;
+  }
+
+  private ensureOutputGraph(): AudioContext {
+    if (!this.outputCtx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      try {
+        this.outputCtx = new AudioCtx({ sampleRate: 24000 });
+      } catch {
+        this.outputCtx = new AudioCtx();
+      }
+      this.nextStartTime = this.outputCtx.currentTime;
+    }
+    if (!this.outputGain || !this.compressor) {
+      this.outputGain = this.outputCtx.createGain();
+      this.outputGain.gain.value = 1.55;
+
+      this.compressor = this.outputCtx.createDynamicsCompressor();
+      this.compressor.threshold.value = -14;
+      this.compressor.knee.value = 18;
+      this.compressor.ratio.value = 4;
+      this.compressor.attack.value = 0.003;
+      this.compressor.release.value = 0.18;
+
+      this.outputGain.connect(this.compressor);
+      this.compressor.connect(this.outputCtx.destination);
+    }
+    if (this.outputCtx.state === 'suspended') {
+      void this.outputCtx.resume();
+    }
+    return this.outputCtx;
+  }
 
   async startMic(onPcmChunk: (base64Pcm16k: string) => void): Promise<void> {
-    this.inputCtx = new AudioContext({ sampleRate: 16000 });
-    this.outputCtx = new AudioContext({ sampleRate: 24000 });
-    if (this.inputCtx.state === 'suspended') {
-      void this.inputCtx.resume();
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    try {
+      this.inputCtx = new AudioCtx({ sampleRate: 16000 });
+    } catch {
+      this.inputCtx = new AudioCtx();
     }
-    this.nextStartTime = this.outputCtx.currentTime;
+    if (this.inputCtx.state === 'suspended') {
+      await this.inputCtx.resume();
+    }
+
+    const outCtx = this.ensureOutputGraph();
+    if (outCtx.state === 'suspended') {
+      await outCtx.resume();
+    }
 
     this.mediaStream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -55,7 +125,6 @@ export class VoiceAudioPipeline {
         noiseSuppression: true,
         autoGainControl: true,
         channelCount: 1,
-        sampleRate: 16000,
       },
     });
 
@@ -66,15 +135,24 @@ export class VoiceAudioPipeline {
     this.freqBuf = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
     this.timeBuf = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
 
-    // 2048 samples @ 16kHz = 128ms frame window for sub-200ms streaming responsiveness
+    // 2048 samples @ 16kHz = ~128ms frame window for crisp sub-200ms streaming
     this.processor = this.inputCtx.createScriptProcessor(2048, 1, 1);
+    this.muteSink = this.inputCtx.createGain();
+    this.muteSink.gain.value = 0;
+
     this.sourceNode.connect(this.analyser);
     this.analyser.connect(this.processor);
-    this.processor.connect(this.inputCtx.destination);
+    // Zero-gain sink keeps ScriptProcessor active without looping mic audio into speakers
+    this.processor.connect(this.muteSink);
+    this.muteSink.connect(this.inputCtx.destination);
 
+    const actualRate = this.inputCtx.sampleRate;
     this.processor.onaudioprocess = (event) => {
       const channel = event.inputBuffer.getChannelData(0);
-      const b64 = float32ToBase64Pcm16(channel);
+      const outBuf = event.outputBuffer.getChannelData(0);
+      outBuf.fill(0);
+      const pcm16k = actualRate === 16000 ? channel : downsampleFloat32(channel, actualRate, 16000);
+      const b64 = float32ToBase64Pcm16(pcm16k);
       onPcmChunk(b64);
     };
   }
@@ -102,31 +180,29 @@ export class VoiceAudioPipeline {
   }
 
   playPcm24kChunk(base64Pcm: string): void {
-    if (!this.outputCtx) {
-      this.outputCtx = new AudioContext({ sampleRate: 24000 });
-      this.nextStartTime = this.outputCtx.currentTime;
-    }
-    if (this.outputCtx.state === 'suspended') {
-      void this.outputCtx.resume();
-    }
+    const outCtx = this.ensureOutputGraph();
     const samples = base64Pcm16ToFloat32(base64Pcm);
-    if (samples.length === 0) return;
+    if (samples.length === 0 || !this.outputGain) return;
 
-    const buffer = this.outputCtx.createBuffer(1, samples.length, 24000);
+    const buffer = outCtx.createBuffer(1, samples.length, 24000);
     buffer.getChannelData(0).set(samples);
 
-    const src = this.outputCtx.createBufferSource();
+    const src = outCtx.createBufferSource();
     src.buffer = buffer;
-    src.connect(this.outputCtx.destination);
+    src.connect(this.outputGain);
 
-    const now = this.outputCtx.currentTime;
-    const startAt = Math.max(now + 0.015, this.nextStartTime);
+    const now = outCtx.currentTime;
+    // 45ms jitter cushion prevents network packet gaps/crackles while staying ultra-responsive
+    const startAt = this.nextStartTime <= now + 0.005 ? now + 0.045 : this.nextStartTime;
     src.start(startAt);
     this.nextStartTime = startAt + buffer.duration;
 
     this.activeSources.push(src);
     src.onended = () => {
       this.activeSources = this.activeSources.filter((item) => item !== src);
+      if (this.activeSources.length === 0) {
+        this.onDrainCallback?.();
+      }
     };
   }
 
@@ -145,11 +221,16 @@ export class VoiceAudioPipeline {
   }
 
   stopAll(): void {
+    this.onDrainCallback = null;
     this.interruptOutput();
     if (this.processor) {
       this.processor.disconnect();
       this.processor.onaudioprocess = null;
       this.processor = null;
+    }
+    if (this.muteSink) {
+      this.muteSink.disconnect();
+      this.muteSink = null;
     }
     if (this.analyser) {
       this.analyser.disconnect();
@@ -158,6 +239,14 @@ export class VoiceAudioPipeline {
     if (this.sourceNode) {
       this.sourceNode.disconnect();
       this.sourceNode = null;
+    }
+    if (this.outputGain) {
+      this.outputGain.disconnect();
+      this.outputGain = null;
+    }
+    if (this.compressor) {
+      this.compressor.disconnect();
+      this.compressor = null;
     }
     this.freqBuf = null;
     this.timeBuf = null;

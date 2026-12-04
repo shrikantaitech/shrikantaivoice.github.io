@@ -94,7 +94,7 @@ export function AnalyticsConsole({
         <button
           type="button"
           onClick={() => void handleToggleReveal()}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white border border-black/[0.08] shadow-[0_1px_4px_rgba(0,0,0,0.04)] text-xs font-medium text-[#1D1D1F] hover:bg-[#E8E8ED] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="self-start sm:self-auto inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white border border-black/[0.08] shadow-[0_1px_4px_rgba(0,0,0,0.04)] text-xs font-medium text-[#1D1D1F] hover:bg-[#E8E8ED] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           {revealPii ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
           <span>{revealPii ? 'Hide Patient Numbers' : accessToken ? 'Show Patient Numbers' : 'Staff Sign In to View Numbers'}</span>
@@ -144,7 +144,7 @@ export function AnalyticsConsole({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-black/[0.06]">
             <h2 className="text-base font-semibold text-[#1D1D1F]">Patient Appointment Requests</h2>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
+              <div className="relative flex-1 sm:flex-none min-w-[180px]">
                 <Search className="w-3.5 h-3.5 text-[#86868B] absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="search"
@@ -152,7 +152,7 @@ export function AnalyticsConsole({
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Search patient or reason…"
                   aria-label="Search patient requests"
-                  className="pl-8 pr-3.5 py-1.5 rounded-full bg-[#F5F5F7] border border-black/[0.05] text-xs text-[#1D1D1F] placeholder-[#86868B] focus:outline-none focus:bg-white focus:border-[#0071E3]"
+                  className="w-full sm:w-52 pl-8 pr-3.5 py-1.5 rounded-full bg-[#F5F5F7] border border-black/[0.05] text-xs text-[#1D1D1F] placeholder-[#86868B] focus:outline-none focus:bg-white focus:border-[#0071E3]"
                 />
               </div>
               <select

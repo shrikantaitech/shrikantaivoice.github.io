@@ -76,6 +76,7 @@ const LANG_COPY: Record<
 
 export function VoiceStudio({ clinic, backendAvailable, apiBase, onTicketUpdated }: VoiceStudioProps) {
   const [lang, setLang] = useState<LanguageCode>('en');
+  const [langConfirmed, setLangConfirmed] = useState(false);
   const [callActive, setCallActive] = useState(false);
   const [soundOn, setSoundOn] = useState(true);
   const [orbMode, setOrbMode] = useState<'idle' | 'listening' | 'speaking'>('idle');
@@ -137,12 +138,16 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   const micBlockedRef = useRef(false);
   const usingWsVoiceRef = useRef(false);
   const speakTokenRef = useRef(0);
+  const activeUtterRef = useRef<SpeechSynthesisUtterance | null>(null);
   const historyRef = useRef<Array<{ role: 'user' | 'model'; text: string }>>([]);
   const soundOnRef = useRef(soundOn);
   soundOnRef.current = soundOn;
 
   const langRef = useRef(lang);
   langRef.current = lang;
+
+  const langConfirmedRef = useRef(langConfirmed);
+  langConfirmedRef.current = langConfirmed;
 
   const callActiveRef = useRef(callActive);
   callActiveRef.current = callActive;
@@ -154,6 +159,30 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   ticketRef.current = ticket;
 
   const sendTurnRef = useRef<(text: string) => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return;
+    const synth = window.speechSynthesis;
+    const warmVoices = () => {
+      synth.getVoices();
+    };
+    warmVoices();
+    synth.addEventListener?.('voiceschanged', warmVoices);
+    return () => {
+      synth.removeEventListener?.('voiceschanged', warmVoices);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!soundOn) {
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+      if (audioRef.current) {
+        audioRef.current.interruptOutput();
+      }
+    }
+  }, [soundOn]);
 
   useEffect(() => {
     if (!callActive) {
@@ -169,10 +198,35 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     return () => window.clearInterval(id);
   }, [callActive]);
 
-  const appendLog = useCallback((who: 'agent' | 'user', text: string) => {
-    setCaption({ who, text });
-    setTranscript((prev) => [...prev, { id: `${Date.now()}-${Math.random()}`, who, text }]);
-    historyRef.current.push({ role: who === 'agent' ? 'model' : 'user', text });
+  const appendLog = useCallback((who: 'agent' | 'user', text: string, mergeIfSameTurn = false) => {
+    const clean = text.trim();
+    if (!clean) return;
+    if (mergeIfSameTurn) {
+      setCaption((prev) =>
+        prev && prev.who === who
+          ? { who, text: `${prev.text}${prev.text.endsWith(' ') || clean.startsWith(' ') ? '' : ' '}${clean}` }
+          : { who, text: clean },
+      );
+      setTranscript((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && last.who === who) {
+          const joined = `${last.text}${last.text.endsWith(' ') || clean.startsWith(' ') ? '' : ' '}${clean}`;
+          return [...prev.slice(0, -1), { ...last, text: joined }];
+        }
+        return [...prev, { id: `${Date.now()}-${Math.random()}`, who, text: clean }];
+      });
+      const lastHist = historyRef.current[historyRef.current.length - 1];
+      const expectedRole = who === 'agent' ? 'model' : 'user';
+      if (lastHist && lastHist.role === expectedRole) {
+        lastHist.text = `${lastHist.text} ${clean}`.trim();
+      } else {
+        historyRef.current.push({ role: expectedRole, text: clean });
+      }
+      return;
+    }
+    setCaption({ who, text: clean });
+    setTranscript((prev) => [...prev, { id: `${Date.now()}-${Math.random()}`, who, text: clean }]);
+    historyRef.current.push({ role: who === 'agent' ? 'model' : 'user', text: clean });
   }, []);
 
   const stopBrowserListening = useCallback(() => {
@@ -192,6 +246,39 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     }
   }, []);
 
+  const startBrowserMicMonitor = useCallback(() => {
+    if (!callActiveRef.current || usingWsVoiceRef.current || isSpeakingRef.current || micBlockedRef.current) {
+      return;
+    }
+    if (micMonitorRef.current) {
+      return;
+    }
+    const monitor = new MicLevelMonitor();
+    micMonitorRef.current = monitor;
+    void monitor.start().then((ok) => {
+      if (
+        !ok ||
+        !callActiveRef.current ||
+        micMonitorRef.current !== monitor ||
+        usingWsVoiceRef.current ||
+        isSpeakingRef.current
+      ) {
+        monitor.stop();
+        if (micMonitorRef.current === monitor) {
+          micMonitorRef.current = null;
+        }
+      }
+    });
+  }, []);
+
+  const stopBrowserMicMonitor = useCallback(() => {
+    if (micMonitorRef.current) {
+      micMonitorRef.current.stop();
+      micMonitorRef.current = null;
+    }
+    micLevelRef.current = 0;
+  }, []);
+
   const startBrowserListening = useCallback(() => {
     if (
       !callActiveRef.current ||
@@ -209,6 +296,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     }
 
     stopBrowserListening();
+    startBrowserMicMonitor();
     const rec = new SR();
     let gotResult = false;
     let transientDelayMs = 260;
@@ -232,10 +320,12 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     rec.onerror = (event) => {
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
         micBlockedRef.current = true;
+        stopBrowserMicMonitor();
         setOrbMode('idle');
         setStatusText('Microphone blocked. Allow mic access or use buttons and typing.');
       } else if (event.error === 'audio-capture') {
         micBlockedRef.current = true;
+        stopBrowserMicMonitor();
         setOrbMode('idle');
         setStatusText('No microphone detected. Use buttons or type your answer.');
       } else if (event.error === 'network') {
@@ -271,11 +361,43 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         startBrowserListening();
       }, 450);
     }
-  }, [stopBrowserListening]);
+  }, [startBrowserMicMonitor, stopBrowserListening, stopBrowserMicMonitor]);
+
+  const pickBestVoice = (voices: SpeechSynthesisVoice[], langCode: LanguageCode): SpeechSynthesisVoice | undefined => {
+    const bcp = LANG_COPY[langCode].code.toLowerCase();
+    const short = bcp.slice(0, 2);
+    const score = (v: SpeechSynthesisVoice): number => {
+      const vl = v.lang.replace('_', '-').toLowerCase();
+      const name = v.name.toLowerCase();
+      let s = 0;
+      if (vl === bcp) s += 100;
+      else if (vl.startsWith(short)) s += 60;
+      else if (langCode === 'mr' && vl.startsWith('hi')) s += 45;
+      else return -1;
+
+      if (/natural|neural|online|google|enhanced|premium/.test(name)) s += 40;
+      if (/neerja|swara|heera|lekha|aditi|samantha|karen|veena|kalpana|aarohi/.test(name)) s += 25;
+      if (/female|woman/.test(name)) s += 10;
+      if (/espeak|mbrola/.test(name)) s -= 40;
+      return s;
+    };
+    let best: SpeechSynthesisVoice | undefined;
+    let bestScore = -1;
+    for (const v of voices) {
+      const sc = score(v);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = v;
+      }
+    }
+    return best;
+  };
 
   const speakBrowserTts = useCallback(
     (text: string, autoListenAfter = true) => {
       stopBrowserListening();
+      // Release mic stream during TTS so OS/Bluetooth audio stays in crystal-clear Hi-Fi speaker mode
+      stopBrowserMicMonitor();
       isSpeakingRef.current = true;
       const myToken = ++speakTokenRef.current;
 
@@ -297,33 +419,56 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       }
 
       const synth = window.speechSynthesis;
+      const hadActive = synth.speaking || synth.pending;
       synth.cancel();
+
       const utter = new SpeechSynthesisUtterance(text);
+      activeUtterRef.current = utter;
       const code = LANG_COPY[langRef.current].code;
-      const voices = synth.getVoices();
-      const match =
-        voices.find((v) => v.lang.replace('_', '-').toLowerCase() === code.toLowerCase()) ||
-        voices.find((v) => v.lang.toLowerCase().startsWith(code.slice(0, 2))) ||
-        (langRef.current === 'mr' ? voices.find((v) => v.lang.toLowerCase().startsWith('hi')) : undefined);
+      const match = pickBestVoice(synth.getVoices(), langRef.current);
       if (match) utter.voice = match;
       utter.lang = match?.lang || code;
+      utter.volume = 1;
+      utter.rate = 0.96;
+      utter.pitch = 1;
 
       let settled = false;
+      let fallbackTimer = 0;
       const settle = () => {
         if (settled) return;
         settled = true;
+        if (activeUtterRef.current === utter) {
+          activeUtterRef.current = null;
+        }
+        if (fallbackTimer) window.clearTimeout(fallbackTimer);
         finishTurn();
       };
 
-      utter.onstart = () => setOrbMode('speaking');
+      utter.onstart = () => {
+        if (myToken === speakTokenRef.current) {
+          setOrbMode('speaking');
+        }
+      };
       utter.onend = settle;
       utter.onerror = settle;
-      synth.speak(utter);
 
-      // Safety fallback in case a browser pauses TTS without firing onend
-      window.setTimeout(settle, Math.max(2500, Math.min(12000, text.length * 95)));
+      const startSpeaking = () => {
+        if (myToken !== speakTokenRef.current || !callActiveRef.current) return;
+        synth.speak(utter);
+        fallbackTimer = window.setTimeout(
+          settle,
+          Math.max(3000, Math.min(14000, text.length * 105)),
+        );
+      };
+
+      if (hadActive) {
+        // Brief pause after synth.cancel() avoids clipped first syllables in Chromium
+        window.setTimeout(startSpeaking, 55);
+      } else {
+        startSpeaking();
+      }
     },
-    [startBrowserListening, stopBrowserListening],
+    [startBrowserListening, stopBrowserListening, stopBrowserMicMonitor],
   );
 
   const sampleMic = useCallback((binsOut: Uint8Array) => {
@@ -385,6 +530,10 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     historyRef.current = [];
     isSpeakingRef.current = false;
     micBlockedRef.current = false;
+    langRef.current = 'en';
+    setLang('en');
+    langConfirmedRef.current = false;
+    setLangConfirmed(false);
     setTranscript([]);
     setElapsedSec(0);
     setTicket({
@@ -398,33 +547,16 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     });
     callActiveRef.current = true;
     setCallActive(true);
-    stepRef.current = 'reason';
-    setStep('reason');
+    stepRef.current = 'language';
+    setStep('language');
 
-    const startBrowserMicMonitor = () => {
-      if (micMonitorRef.current) {
-        micMonitorRef.current.stop();
-      }
-      const monitor = new MicLevelMonitor();
-      micMonitorRef.current = monitor;
-      void monitor.start().then((ok) => {
-        if (!ok || !callActiveRef.current || micMonitorRef.current !== monitor || usingWsVoiceRef.current) {
-          monitor.stop();
-          if (micMonitorRef.current === monitor) {
-            micMonitorRef.current = null;
-          }
-        }
-      });
-    };
-
-    const greeting = LANG_COPY[lang].greet(clinic.clinicName);
-    appendLog('agent', greeting);
+    const introGreeting = `Hello, I am Aditi from ${clinic.clinicName}. Which language would you prefer — English, Hindi, or Marathi?`;
 
     if (!backendAvailable) {
       usingWsVoiceRef.current = false;
+      appendLog('agent', introGreeting);
       setStatusText('Aditi is speaking…');
-      startBrowserMicMonitor();
-      speakBrowserTts(greeting, true);
+      speakBrowserTts(introGreeting, true);
       return;
     }
 
@@ -435,7 +567,8 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       ? apiBase.replace(/^http/, 'ws')
       : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
     const params = new URLSearchParams({
-      lang,
+      lang: 'en',
+      langConfirmed: 'false',
       clinicId: clinic.clinicId,
       clinicName: clinic.clinicName,
       clinicPhone: clinic.clinicPhone,
@@ -449,14 +582,24 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
 
     const audio = new VoiceAudioPipeline();
     audioRef.current = audio;
+    audio.setOnPlaybackDrain(() => {
+      if (callActiveRef.current && usingWsVoiceRef.current) {
+        setOrbMode('listening');
+        setStatusText('Listening… speak anytime, tap a button, or type.');
+      }
+    });
 
     const switchToBrowserTwoWayFallback = () => {
       if (!usingWsVoiceRef.current || !callActiveRef.current) return;
       usingWsVoiceRef.current = false;
       audio.stopAll();
       audioRef.current = null;
-      startBrowserMicMonitor();
-      speakBrowserTts(greeting, true);
+      const fallbackPrompt = langConfirmedRef.current
+        ? LANG_COPY[langRef.current].greet(clinic.clinicName)
+        : introGreeting;
+      appendLog('agent', fallbackPrompt);
+      setStatusText('Aditi is speaking…');
+      speakBrowserTts(fallbackPrompt, true);
     };
 
     ws.onmessage = (evt) => {
@@ -465,15 +608,20 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         data?: string;
         text?: string;
         message?: string;
+        nextStep?: ReceptionistStep;
+        langConfirmed?: boolean;
         ticket?: FrontDeskTicket;
       };
 
       if (msg.type === 'ready') {
-        setStatusText('Listening… speak anytime, tap a button, or type.');
-        setOrbMode('listening');
+        setStatusText('Aditi is connecting voice…');
+        if (!audio.isPlayingOutput()) {
+          setOrbMode('listening');
+        }
       } else if (msg.type === 'audio' && msg.data) {
         if (soundOnRef.current) {
           setOrbMode('speaking');
+          setStatusText('Aditi is speaking…');
           audio.playPcm24kChunk(msg.data);
         }
       } else if (msg.type === 'interrupted') {
@@ -481,13 +629,27 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         setOrbMode('listening');
         setStatusText('Listening… speak anytime.');
       } else if (msg.type === 'input_transcript' && msg.text) {
-        appendLog('user', msg.text);
+        appendLog('user', msg.text, true);
       } else if (msg.type === 'output_transcript' && msg.text) {
-        appendLog('agent', msg.text);
-        setOrbMode('listening');
-        setStatusText('Listening… speak anytime, tap a button, or type.');
+        appendLog('agent', msg.text, true);
+        if (!audio.isPlayingOutput()) {
+          setOrbMode('listening');
+          setStatusText('Listening… speak anytime, tap a button, or type.');
+        }
       } else if (msg.type === 'ticket' && msg.ticket) {
         const t = msg.ticket;
+        if (t.language) {
+          langRef.current = t.language;
+          setLang(t.language);
+        }
+        if (msg.langConfirmed) {
+          langConfirmedRef.current = true;
+          setLangConfirmed(true);
+        }
+        if (msg.nextStep) {
+          stepRef.current = msg.nextStep;
+          setStep(msg.nextStep);
+        }
         setTicket({
           id: t.id,
           name: t.patientName,
@@ -501,6 +663,12 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       } else if (msg.type === 'urgent' && msg.message) {
         appendLog('agent', msg.message);
         if (msg.ticket) {
+          if (msg.ticket.language) {
+            langRef.current = msg.ticket.language;
+            setLang(msg.ticket.language);
+            langConfirmedRef.current = true;
+            setLangConfirmed(true);
+          }
           setTicket((prev) => ({
             ...prev,
             urgent: true,
@@ -552,6 +720,11 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       setStatusText('Aditi is replying…');
       setOrbMode('speaking');
 
+      if (usingWsVoiceRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'text', text: clean }));
+        return;
+      }
+
       const curTicket = ticketRef.current;
       const curStep = stepRef.current;
 
@@ -569,6 +742,14 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
             slotText: curTicket.slot,
           },
         });
+        if (data.ticket.language) {
+          langRef.current = data.ticket.language;
+          setLang(data.ticket.language);
+        }
+        if (data.step !== 'language') {
+          langConfirmedRef.current = true;
+          setLangConfirmed(true);
+        }
         appendLog('agent', data.replyText);
         stepRef.current = data.step;
         setStep(data.step);
@@ -623,6 +804,14 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
           return;
         }
 
+        if (data.ticket.language) {
+          langRef.current = data.ticket.language;
+          setLang(data.ticket.language);
+        }
+        if (data.step !== 'language') {
+          langConfirmedRef.current = true;
+          setLangConfirmed(true);
+        }
         appendLog('agent', data.replyText);
         stepRef.current = data.step;
         setStep(data.step);
@@ -686,7 +875,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     ticket.phone ? `Mobile: +91 ${ticket.phone}` : null,
     ticket.reason ? `Reason: ${ticket.reason}` : null,
     ticket.slot ? `Preferred slot: ${ticket.slot}` : null,
-    `Language: ${LANG_COPY[lang].label}`,
+    `Language: ${langConfirmed ? LANG_COPY[lang].label : 'Pending confirmation'}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -694,28 +883,30 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   const chips =
     !callActive
       ? []
-      : step === 'reason'
-        ? LANG_COPY[lang].reasons
-        : step === 'slot'
-          ? LANG_COPY[lang].slots
-          : step === 'confirm'
-            ? [LANG_COPY[lang].yes, LANG_COPY[lang].no]
-            : [];
+      : step === 'language'
+        ? ['English', 'हिंदी', 'मराठी']
+        : step === 'reason'
+          ? LANG_COPY[lang].reasons
+          : step === 'slot'
+            ? LANG_COPY[lang].slots
+            : step === 'confirm'
+              ? [LANG_COPY[lang].yes, LANG_COPY[lang].no]
+              : [];
 
   return (
-    <div className="space-y-10">
+    <div className="space-y-6 sm:space-y-10">
       {/* Apple-Style Minimal Hero */}
-      <div className="pb-2">
-        <p className="text-sm font-medium text-[#0071E3] mb-2">
+      <div className="pb-1 sm:pb-2">
+        <p className="text-xs sm:text-sm font-medium text-[#0071E3] mb-1.5 sm:mb-2">
           {clinic.clinicName} · {clinic.address} · {clinic.consultFee} consultation
         </p>
-        <h1 className="text-3xl sm:text-5xl font-semibold tracking-[-0.03em] text-[#1D1D1F] [text-wrap:balance] leading-[1.06] max-w-3xl">
+        <h1 className="text-[28px] sm:text-5xl font-semibold tracking-[-0.03em] text-[#1D1D1F] [text-wrap:balance] leading-[1.08] max-w-3xl">
           Meet Aditi, the receptionist who never misses a patient.
         </h1>
-        <p className="text-[#6E6E73] mt-3 text-base sm:text-xl font-normal leading-relaxed max-w-2xl">
+        <p className="text-[#6E6E73] mt-2.5 sm:mt-3 text-[15px] sm:text-xl font-normal leading-relaxed max-w-2xl">
           She answers in Marathi, Hindi, or English, takes the appointment booking, and hands your front desk a ready ticket.
         </p>
-        <div className="flex flex-wrap gap-x-5 gap-y-2 mt-4 text-sm text-[#6E6E73]">
+        <div className="flex flex-wrap gap-x-4 sm:gap-x-5 gap-y-1.5 mt-3 sm:mt-4 text-xs sm:text-sm text-[#6E6E73]">
           <span>Marathi, Hindi & English</span>
           <span className="text-[#AEAEB2]" aria-hidden="true">·</span>
           <span>Severe pain goes straight to staff</span>
@@ -725,27 +916,27 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       </div>
 
       {/* Main 2-column Voice Device + Front Desk Ticket */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-stretch">
         {/* Left: Siri / FaceTime Inspired Voice Console */}
         <section
           aria-label="Talk to Aditi"
-          className="lg:col-span-7 rounded-[28px] bg-white border border-black/[0.06] shadow-[0_12px_36px_rgba(0,0,0,0.04)] p-6 sm:p-8 flex flex-col justify-between"
+          className="lg:col-span-7 rounded-[24px] sm:rounded-[28px] bg-white border border-black/[0.06] shadow-[0_12px_36px_rgba(0,0,0,0.04)] p-5 sm:p-8 flex flex-col justify-between"
         >
           <div>
             {/* Device top bar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-black/[0.06]">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#0071E3] to-[#5856D6] text-white font-display font-semibold grid place-items-center shrink-0 shadow-[0_2px_8px_rgba(0,113,227,0.28)]">
+            <div className="flex items-center justify-between gap-2 pb-3.5 sm:pb-4 border-b border-black/[0.06]">
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-gradient-to-br from-[#0071E3] to-[#5856D6] text-white font-display font-semibold grid place-items-center shrink-0 shadow-[0_2px_8px_rgba(0,113,227,0.28)]">
                   A
                 </div>
-                <div>
-                  <div className="font-semibold text-[#1D1D1F] leading-tight tracking-[-0.01em]">Aditi</div>
-                  <div className="text-xs text-[#6E6E73]">{clinic.clinicName} · AI receptionist</div>
+                <div className="min-w-0">
+                  <div className="font-semibold text-[#1D1D1F] leading-tight tracking-[-0.01em] text-sm sm:text-base">Aditi</div>
+                  <div className="text-xs text-[#6E6E73] truncate">{clinic.clinicName} · AI receptionist</div>
                 </div>
               </div>
 
-              <div className="flex items-center gap-3">
-                <div className="flex items-center gap-2 text-xs font-mono text-[#1D1D1F] tabular-nums">
+              <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                <div className="flex items-center gap-1.5 sm:gap-2 text-xs font-mono text-[#1D1D1F] tabular-nums">
                   {callActive && (
                     <span className="w-2 h-2 rounded-full bg-[#FF3B30] animate-pulse" aria-hidden="true" />
                   )}
@@ -764,44 +955,22 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
               </div>
             </div>
 
-            {/* Apple Segmented Language Control */}
-            <div className="flex justify-center mt-5">
-              <div className="inline-flex items-center gap-1 p-1 rounded-full bg-[#F5F5F7] border border-black/[0.04]" role="group" aria-label="Language">
-                {(['en', 'hi', 'mr'] as LanguageCode[]).map((code) => (
-                  <button
-                    key={code}
-                    type="button"
-                    disabled={callActive}
-                    onClick={() => setLang(code)}
-                    aria-pressed={lang === code}
-                    className={`px-4 py-1.5 text-[13px] font-medium rounded-full transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                      lang === code
-                        ? 'bg-white text-[#1D1D1F] shadow-[0_1px_4px_rgba(0,0,0,0.08)]'
-                        : 'text-[#6E6E73] hover:text-[#1D1D1F] disabled:opacity-50'
-                    }`}
-                  >
-                    {LANG_COPY[code].label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
             {/* Liquid Orb + Real-Time Mic Waveform + Status */}
-            <div className="py-5">
-              <LiquidOrb mode={orbMode} size={196} micLevelRef={micLevelRef} />
+            <div className="py-2 sm:py-4">
+              <LiquidOrb mode={orbMode} size={160} micLevelRef={micLevelRef} />
               <MicWaveform
                 mode={orbMode}
                 callActive={callActive}
                 micLevelRef={micLevelRef}
                 sampleMic={sampleMic}
               />
-              <p className="text-center text-sm text-[#6E6E73] mt-2.5" aria-live="polite">
+              <p className="text-center text-xs sm:text-sm text-[#6E6E73] mt-1.5" aria-live="polite">
                 {statusText}
               </p>
             </div>
 
             {/* Live Caption */}
-            <div className="min-h-[84px] text-center px-3" aria-live="polite">
+            <div className="min-h-[44px] sm:min-h-[60px] text-center px-2 sm:px-3" aria-live="polite">
               {caption ? (
                 <>
                   <div
@@ -811,20 +980,20 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                   >
                     {caption.who === 'agent' ? 'Aditi' : 'You'}
                   </div>
-                  <p className="text-lg sm:text-[19px] font-medium text-[#1D1D1F] mt-1 leading-relaxed">
+                  <p className="text-base sm:text-[18px] font-medium text-[#1D1D1F] mt-0.5 leading-snug sm:leading-relaxed">
                     {caption.text}
                   </p>
                 </>
               ) : (
-                <p className="text-sm text-[#86868B] mt-4">
-                  Press Start call and speak like a patient would. Captions appear here.
+                <p className="text-xs sm:text-sm text-[#86868B] mt-1">
+                  Press Start call — Aditi will greet you and confirm English, Hindi, or Marathi first.
                 </p>
               )}
             </div>
 
             {/* Quick Reply Chips */}
             {chips.length > 0 && (
-              <div className="flex flex-wrap justify-center gap-2 mt-4">
+              <div className="flex flex-wrap justify-center gap-2 mt-3">
                 {chips.map((label) => (
                   <button
                     key={label}
@@ -840,7 +1009,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
           </div>
 
           {/* Dial & Text Input Footer */}
-          <div className="mt-6 pt-5 border-t border-black/[0.06] space-y-4">
+          <div className="mt-3 sm:mt-5 pt-3.5 sm:pt-4 border-t border-black/[0.06] space-y-2.5 sm:space-y-3">
             <div className="flex justify-center items-center gap-4">
               {!callActive ? (
                 <button
@@ -875,13 +1044,13 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
                   type="text"
                   value={typedInput}
                   onChange={(e) => setTypedInput(e.target.value)}
-                  placeholder="Or type your answer in English, हिंदी, or मराठी…"
+                  placeholder="Type answer (English, हिंदी, मराठी)…"
                   aria-label="Type your answer"
-                  className="flex-1 min-w-0 rounded-full bg-[#F5F5F7] border border-black/[0.06] px-5 py-2.5 text-sm text-[#1D1D1F] placeholder-[#86868B] focus:outline-none focus:bg-white focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15"
+                  className="flex-1 min-w-0 rounded-full bg-[#F5F5F7] border border-black/[0.06] px-4 sm:px-5 py-2.5 text-sm text-[#1D1D1F] placeholder-[#86868B] focus:outline-none focus:bg-white focus:border-[#0071E3] focus:ring-2 focus:ring-[#0071E3]/15"
                 />
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white font-medium text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 sm:px-5 py-2.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white font-medium text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Send className="w-4 h-4" />
                   <span>Send</span>
@@ -916,7 +1085,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
         {/* Right: Apple Health / Wallet Inspired Front Desk Ticket */}
         <aside
           aria-label="Front desk ticket"
-          className="lg:col-span-5 rounded-[28px] bg-[#FBFBFD] text-[#1D1D1F] p-6 sm:p-8 flex flex-col justify-between border border-black/[0.06] shadow-[0_12px_36px_rgba(0,0,0,0.04)]"
+          className="lg:col-span-5 rounded-[24px] sm:rounded-[28px] bg-[#FBFBFD] text-[#1D1D1F] p-5 sm:p-8 flex flex-col justify-between border border-black/[0.06] shadow-[0_12px_36px_rgba(0,0,0,0.04)]"
         >
           <div>
             <div className="flex items-start justify-between gap-3 pb-4 border-b border-black/[0.06]">
@@ -947,6 +1116,12 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
 
             <dl className="divide-y divide-black/[0.06] mt-2 text-sm">
               <div className="py-3.5 grid grid-cols-3 gap-2">
+                <dt className="text-[#6E6E73]">Language</dt>
+                <dd className={`col-span-2 font-semibold ${langConfirmed ? 'text-[#1D1D1F]' : 'text-[#86868B] italic font-normal'}`}>
+                  {langConfirmed ? LANG_COPY[lang].label : callActive ? 'Confirming…' : 'Waiting…'}
+                </dd>
+              </div>
+              <div className="py-3.5 grid grid-cols-3 gap-2">
                 <dt className="text-[#6E6E73]">Patient</dt>
                 <dd className={`col-span-2 font-semibold ${ticket.name ? 'text-[#1D1D1F]' : 'text-[#86868B] italic font-normal'}`}>
                   {ticket.name || 'Waiting…'}
@@ -960,7 +1135,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
               </div>
               <div className="py-3.5 grid grid-cols-3 gap-2">
                 <dt className="text-[#6E6E73]">Reason</dt>
-                <dd className={`col-span-2 font-semibold ${ticket.reason ? 'text-[#1D1D1F]' : 'text-[#86868B] italic font-normal'}`}>
+                <dd className={`col-span-2 break-words font-semibold ${ticket.reason ? 'text-[#1D1D1F]' : 'text-[#86868B] italic font-normal'}`}>
                   {ticket.reason || 'Waiting…'}
                 </dd>
               </div>

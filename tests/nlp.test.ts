@@ -1,13 +1,43 @@
 import { describe, expect, it } from 'vitest';
 import {
+  detectPreferredLanguage,
   detectUrgency,
   extractIndianMobile,
   parsePreferredSlot,
 } from '../server/clinicNlp.ts';
+import { runStaticClinicTurn } from '../src/utils/staticDemoEngine.ts';
 import { signWebhookPayload } from '../server/crypto.ts';
 import { handler as lambdaHandler } from '../infra/aws/lambda/leadWebhookHandler.ts';
 
 describe('Multi-Language Clinic NLP & AWS Lambda Handler', () => {
+  it('confirms English, Hindi, or Marathi first before advancing to clinical intake', () => {
+    expect(detectPreferredLanguage('English')).toBe('en');
+    expect(detectPreferredLanguage('हिंदी')).toBe('hi');
+    expect(detectPreferredLanguage('मराठी')).toBe('mr');
+    expect(detectPreferredLanguage('hello')).toBeNull();
+
+    const mrTurn = runStaticClinicTurn({
+      sessionId: 'sess-lang-1',
+      lang: 'en',
+      step: 'language',
+      userText: 'Marathi',
+      clinic: {
+        clinicId: 'smile-dental-pune',
+        clinicName: 'Smile Dental Care',
+        clinicWhatsApp: '917066100748',
+        clinicPhone: '+91 70661 00748',
+        consultFee: '₹300',
+        address: 'Kothrud, Pune',
+        openHour: 10,
+        closeHour: 20,
+      },
+      currentTicket: {},
+    });
+    expect(mrTurn.step).toBe('reason');
+    expect(mrTurn.ticket.language).toBe('mr');
+    expect(mrTurn.replyText).toContain('मराठी');
+  });
+
   it('detects urgent clinical symptoms across English, Hindi, and Marathi', () => {
     expect(detectUrgency('I have severe pain and bleeding since morning')).toBe(true);
     expect(detectUrgency('मुझे बहुत दर्द और सूजन है')).toBe(true);

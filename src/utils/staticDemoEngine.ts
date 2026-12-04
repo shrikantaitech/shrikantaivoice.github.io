@@ -86,6 +86,17 @@ function isNo(t: string): boolean {
   return /(\bno\b|nahi|nahin|नहीं|नाही|नको|change)/i.test(t);
 }
 
+function detectLanguageSelection(raw: string): LanguageCode | null {
+  const t = raw.trim().toLowerCase();
+  if (!t) return null;
+  if (/(\bmarathi\b|मराठी)/i.test(t)) return 'mr';
+  if (/(\bhindi\b|\bhindee\b|हिंदी|हिन्दी)/i.test(t)) return 'hi';
+  if (/(\benglish\b|\binglish\b|अंग्रेजी|इंग्रजी|इंग्लिश)/i.test(t)) return 'en';
+  if (/(मला|माझे|माझं|तुम्ही|दुखत|दुखतोय|उद्या|सकाळी|होय|आहेत|कधी)/.test(t)) return 'mr';
+  if (/(मुझे|मेरा|मेरी|आप|हूँ|हूं|दर्द|कल|सुबह|हाँ|नहीं|चाहिए)/.test(t)) return 'hi';
+  return null;
+}
+
 export function runStaticClinicTurn(params: {
   sessionId: string;
   lang: LanguageCode;
@@ -95,45 +106,53 @@ export function runStaticClinicTurn(params: {
   currentTicket: { name?: string; phone?: string; reason?: string; slotText?: string };
 }): VoiceTurnResult {
   const t0 = performance.now();
-  const { lang, step, userText, clinic, currentTicket } = params;
+  const { step, userText, clinic, currentTicket } = params;
+  let activeLang: LanguageCode = params.lang;
   const norm = normalizeText(userText);
   const hours = `${fmtHour(clinic.openHour)} to ${fmtHour(clinic.closeHour)}`;
 
-  const copy = {
-    en: {
-      askName: 'Sure, I can help with that. May I have your name, please?',
-      askPhone: (n: string) => `Thank you, ${n}. What is your 10-digit mobile number?`,
-      phoneAgain: 'Please share a valid 10-digit Indian mobile number.',
-      askSlot: `Which day and time would you prefer? We are open ${hours}.`,
-      slotAgain: `Sorry, we are open ${hours}. Please pick a day and time like Tomorrow 11 AM.`,
-      confirm: (s: string) => `Shall I request ${s} for you?`,
-      done: (n: string, s: string) => `Done, ${n}. I have noted ${s} for ${clinic.clinicName}.`,
-      urgent: `I am sorry you are in discomfort. I cannot give medical advice, so please call ${clinic.clinicPhone} immediately or visit the nearest hospital.`,
-      retry: 'Sorry, could you please say yes or no?',
-    },
-    hi: {
-      askName: 'ज़रूर, मैं मदद करूँगी। कृपया अपना नाम बताइए।',
-      askPhone: (n: string) => `धन्यवाद ${n}। आपका 10 अंकों का मोबाइल नंबर क्या है?`,
-      phoneAgain: 'कृपया सही 10 अंकों का मोबाइल नंबर बताइए।',
-      askSlot: `आप किस दिन और समय आना चाहेंगे? हम ${hours} खुले हैं।`,
-      slotAgain: `माफ़ कीजिए, हम ${hours} खुले हैं। कृपया कल सुबह 11 बजे जैसा समय चुनें।`,
-      confirm: (s: string) => `क्या मैं ${s} के लिए अनुरोध दर्ज कर दूँ?`,
-      done: (n: string, s: string) => `हो गया ${n}। मैंने ${s} नोट कर लिया है।`,
-      urgent: `आपको तकलीफ़ हो रही है, इसका मुझे खेद है। कृपया अभी ${clinic.clinicPhone} पर कॉल करें या नज़दीकी अस्पताल जाइए।`,
-      retry: 'कृपया हाँ या नहीं में बताइए।',
-    },
-    mr: {
-      askName: 'नक्कीच, मी मदत करते. कृपया तुमचे नाव सांगा.',
-      askPhone: (n: string) => `धन्यवाद ${n}. तुमचा 10 अंकी मोबाइल नंबर काय आहे?`,
-      phoneAgain: 'कृपया अचूक 10 अंकी मोबाइल नंबर सांगा.',
-      askSlot: `तुम्हाला कोणत्या दिवशी आणि वेळी यायला आवडेल? आम्ही ${hours} उघडे असतो.`,
-      slotAgain: `माफ करा, आम्ही ${hours} उघडे असतो. कृपया उद्या सकाळी 11 वाजता अशी वेळ सांगा.`,
-      confirm: (s: string) => `मी ${s} साठी विनंती नोंदवू का?`,
-      done: (n: string, s: string) => `झाले ${n}. मी ${s} नोंदवले आहे.`,
-      urgent: `तुम्हाला त्रास होत आहे, याबद्दल मला खेद आहे. कृपया आत्ता ${clinic.clinicPhone} वर कॉल करा किंवा जवळच्या रुग्णालयात जा.`,
-      retry: 'कृपया होय किंवा नाही सांगा.',
-    },
-  }[lang];
+  const copyFor = (l: LanguageCode) =>
+    ({
+      en: {
+        langConfirm: 'Thank you! We will continue in English. How can I help you today?',
+        askLanguage: 'Please confirm your preferred language: English, Hindi, or Marathi.',
+        askName: 'Sure, I can help with that. May I have your name, please?',
+        askPhone: (n: string) => `Thank you, ${n}. What is your 10-digit mobile number?`,
+        phoneAgain: 'Please share a valid 10-digit Indian mobile number.',
+        askSlot: `Which day and time would you prefer? We are open ${hours}.`,
+        slotAgain: `Sorry, we are open ${hours}. Please pick a day and time like Tomorrow 11 AM.`,
+        confirm: (s: string) => `Shall I request ${s} for you?`,
+        done: (n: string, s: string) => `Done, ${n}. I have noted ${s} for ${clinic.clinicName}.`,
+        urgent: `I am sorry you are in discomfort. I cannot give medical advice, so please call ${clinic.clinicPhone} immediately or visit the nearest hospital.`,
+        retry: 'Sorry, could you please say yes or no?',
+      },
+      hi: {
+        langConfirm: 'धन्यवाद! हम हिंदी में बात करेंगे। बताइए, मैं आपकी क्या मदद कर सकती हूँ?',
+        askLanguage: 'कृपया अपनी भाषा चुनें: English, हिंदी, या मराठी।',
+        askName: 'ज़रूर, मैं मदद करूँगी। कृपया अपना नाम बताइए।',
+        askPhone: (n: string) => `धन्यवाद ${n}। आपका 10 अंकों का मोबाइल नंबर क्या है?`,
+        phoneAgain: 'कृपया सही 10 अंकों का मोबाइल नंबर बताइए।',
+        askSlot: `आप किस दिन और समय आना चाहेंगे? हम ${hours} खुले हैं।`,
+        slotAgain: `माफ़ कीजिए, हम ${hours} खुले हैं। कृपया कल सुबह 11 बजे जैसा समय चुनें।`,
+        confirm: (s: string) => `क्या मैं ${s} के लिए अनुरोध दर्ज कर दूँ?`,
+        done: (n: string, s: string) => `हो गया ${n}। मैंने ${s} नोट कर लिया है।`,
+        urgent: `आपको तकलीफ़ हो रही है, इसका मुझे खेद है। कृपया अभी ${clinic.clinicPhone} पर कॉल करें या नज़दीकी अस्पताल जाइए।`,
+        retry: 'कृपया हाँ या नहीं में बताइए।',
+      },
+      mr: {
+        langConfirm: 'धन्यवाद! आपण मराठीतून बोलूया. सांगा, मी तुम्हाला कशी मदत करू शकते?',
+        askLanguage: 'कृपया तुमची भाषा निवडा: English, हिंदी, किंवा मराठी.',
+        askName: 'नक्कीच, मी मदत करते. कृपया तुमचे नाव सांगा.',
+        askPhone: (n: string) => `धन्यवाद ${n}. तुमचा 10 अंकी मोबाइल नंबर काय आहे?`,
+        phoneAgain: 'कृपया अचूक 10 अंकी मोबाइल नंबर सांगा.',
+        askSlot: `तुम्हाला कोणत्या दिवशी आणि वेळी यायला आवडेल? आम्ही ${hours} उघडे असतो.`,
+        slotAgain: `माफ करा, आम्ही ${hours} उघडे असतो. कृपया उद्या सकाळी 11 वाजता अशी वेळ सांगा.`,
+        confirm: (s: string) => `मी ${s} साठी विनंती नोंदवू का?`,
+        done: (n: string, s: string) => `झाले ${n}. मी ${s} नोंदवले आहे.`,
+        urgent: `तुम्हाला त्रास होत आहे, याबद्दल मला खेद आहे. कृपया आत्ता ${clinic.clinicPhone} वर कॉल करा किंवा जवळच्या रुग्णालयात जा.`,
+        retry: 'कृपया होय किंवा नाही सांगा.',
+      },
+    })[l];
 
   let replyText = '';
   let nextStep: ReceptionistStep = step;
@@ -141,10 +160,22 @@ export function runStaticClinicTurn(params: {
   const extracted = { ...currentTicket, confirmed: false };
 
   if (URGENT_RE.test(userText) || URGENT_RE.test(norm)) {
+    const inferredLang = detectLanguageSelection(userText);
+    if (inferredLang) activeLang = inferredLang;
     urgent = true;
     extracted.reason = extracted.reason || userText.slice(0, 120);
     nextStep = 'handover';
-    replyText = copy.urgent;
+    replyText = copyFor(activeLang).urgent;
+  } else if (step === 'language') {
+    const chosen = detectLanguageSelection(userText);
+    if (chosen) {
+      activeLang = chosen;
+      nextStep = 'reason';
+      replyText = copyFor(activeLang).langConfirm;
+    } else {
+      nextStep = 'language';
+      replyText = copyFor(activeLang).askLanguage;
+    }
   } else if (step !== 'phone' && !/\d/.test(norm) && (FAQ_HOURS.test(userText) || FAQ_FEE.test(userText) || FAQ_ADDR.test(userText))) {
     if (FAQ_HOURS.test(userText)) replyText = `We are open ${hours}.`;
     else if (FAQ_FEE.test(userText)) replyText = `The consultation fee is ${clinic.consultFee}.`;
@@ -152,39 +183,39 @@ export function runStaticClinicTurn(params: {
   } else if (step === 'reason') {
     extracted.reason = userText.slice(0, 120);
     nextStep = 'name';
-    replyText = copy.askName;
+    replyText = copyFor(activeLang).askName;
   } else if (step === 'name') {
     extracted.name = extractName(userText);
     nextStep = 'phone';
-    replyText = copy.askPhone(extracted.name);
+    replyText = copyFor(activeLang).askPhone(extracted.name);
   } else if (step === 'phone') {
     const p = extractPhone(userText);
     if (!p) {
-      replyText = copy.phoneAgain;
+      replyText = copyFor(activeLang).phoneAgain;
     } else {
       extracted.phone = p;
       nextStep = 'slot';
-      replyText = copy.askSlot;
+      replyText = copyFor(activeLang).askSlot;
     }
   } else if (step === 'slot') {
     const s = parseSlot(userText, clinic.openHour, clinic.closeHour);
     if (!s) {
-      replyText = copy.slotAgain;
+      replyText = copyFor(activeLang).slotAgain;
     } else {
       extracted.slotText = s;
       nextStep = 'confirm';
-      replyText = copy.confirm(s);
+      replyText = copyFor(activeLang).confirm(s);
     }
   } else if (step === 'confirm') {
     if (isNo(norm)) {
       nextStep = 'slot';
-      replyText = copy.slotAgain;
+      replyText = copyFor(activeLang).slotAgain;
     } else if (isYes(norm)) {
       extracted.confirmed = true;
       nextStep = 'done';
-      replyText = copy.done(extracted.name || 'Patient', extracted.slotText || 'your slot');
+      replyText = copyFor(activeLang).done(extracted.name || 'Patient', extracted.slotText || 'your slot');
     } else {
-      replyText = copy.retry;
+      replyText = copyFor(activeLang).retry;
     }
   }
 
@@ -194,7 +225,7 @@ export function runStaticClinicTurn(params: {
     id: params.sessionId,
     clinicId: clinic.clinicId,
     clinicName: clinic.clinicName,
-    language: lang,
+    language: activeLang,
     patientName: extracted.name || '',
     mobile: extracted.phone || '',
     reason: extracted.reason || '',

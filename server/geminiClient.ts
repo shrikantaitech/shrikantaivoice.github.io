@@ -29,28 +29,45 @@ export function getGeminiClient(): GoogleGenAI {
   return sharedAi;
 }
 
-export function buildReceptionistInstruction(clinic: ClinicConfig, lang: LanguageCode): string {
+export function buildReceptionistInstruction(
+  clinic: ClinicConfig,
+  lang: LanguageCode,
+  langConfirmed = true,
+): string {
   const langName = lang === 'hi' ? 'Hindi (हिंदी, natural conversational Devanagari)' : lang === 'mr' ? 'Marathi (मराठी, natural conversational Devanagari)' : 'English (Indian English, warm and crisp)';
   const hours = `${formatHour(clinic.openHour)} to ${formatHour(clinic.closeHour)}`;
 
+  const languageRule = langConfirmed
+    ? `Confirmed language for this call: ${langName}. Always respond fluently in ${langName} unless the patient explicitly requests switching between English, Hindi, or Marathi.`
+    : [
+        `FIRST STEP — LANGUAGE CONFIRMATION:`,
+        `1. Immediately upon greeting, introduce yourself as Aditi from ${clinic.clinicName} and ask the caller which language they prefer: English, Hindi, or Marathi.`,
+        `2. Wait for the caller to confirm English, Hindi, or Marathi BEFORE starting appointment intake (unless they report severe pain/bleeding/emergency right away).`,
+        `3. As soon as the caller confirms English, Hindi, or Marathi, call updateFrontDeskTicket with language ("en", "hi", or "mr") and nextStep ("reason"), confirm briefly in that chosen language, and conduct the entire rest of the conversation strictly in that confirmed language.`,
+      ].join('\n');
+
   return [
     `You are Aditi, the AI clinical receptionist at ${clinic.clinicName} (${clinic.address}).`,
-    `Primary language for this call: ${langName}. Always respond fluently in ${langName} unless the patient switches language.`,
+    languageRule,
     `Clinic details: Hours ${hours}. Consultation fee: ${clinic.consultFee || 'shared by clinic staff'}. Clinic phone: ${clinic.clinicPhone}.`,
     `Strict clinical safety rules:`,
     `1. NEVER give medical advice, diagnoses, prescriptions, or medication suggestions.`,
     `2. If the patient mentions severe/unbearable pain, bleeding, swelling, fever, accident, broken tooth, or trouble breathing, IMMEDIATELY call escalateUrgentCase and tell them calmly to call ${clinic.clinicPhone} or visit the nearest hospital.`,
-    `3. Collect booking details step-by-step in short, natural spoken sentences (1-2 sentences max per turn for sub-second voice pacing): (a) reason for visit, (b) patient full name, (c) 10-digit Indian mobile number, (d) preferred day and time within ${hours}, (e) confirm booking.`,
-    `4. Whenever the patient provides their name, mobile number, reason, or preferred slot, invoke updateFrontDeskTicket so the clinic reception screen updates live.`,
+    `3. Once language is confirmed, collect booking details step-by-step in short, natural spoken sentences (1-2 sentences max per turn for sub-second voice pacing): (a) reason for visit, (b) patient full name, (c) 10-digit Indian mobile number, (d) preferred day and time within ${hours}, (e) confirm booking.`,
+    `4. Whenever the patient confirms their preferred language or provides their name, mobile number, reason, or preferred slot, invoke updateFrontDeskTicket so the clinic reception screen updates live.`,
   ].join('\n');
 }
 
 export const updateTicketTool: FunctionDeclaration = {
   name: 'updateFrontDeskTicket',
-  description: 'Updates the live clinic front desk ticket as patient details are collected during the call.',
+  description: 'Updates the live clinic front desk ticket as preferred language and patient details are collected during the call.',
   parameters: {
     type: Type.OBJECT,
     properties: {
+      language: {
+        type: Type.STRING,
+        description: 'Confirmed language code once chosen by the caller: en | hi | mr',
+      },
       patientName: { type: Type.STRING, description: 'Patient full name if provided.' },
       mobile: { type: Type.STRING, description: '10-digit Indian mobile number if provided.' },
       reason: { type: Type.STRING, description: 'Reason for visit or dental/clinical complaint.' },
@@ -58,7 +75,7 @@ export const updateTicketTool: FunctionDeclaration = {
       confirmed: { type: Type.BOOLEAN, description: 'True when the patient explicitly confirms the booking.' },
       nextStep: {
         type: Type.STRING,
-        description: 'Current stage: reason | name | phone | slot | confirm | done',
+        description: 'Current stage: language | reason | name | phone | slot | confirm | done',
       },
     },
   },
@@ -169,7 +186,7 @@ export async function runFastVoiceTurn(params: {
     confirmed?: boolean;
   };
 
-  const validSteps: ReceptionistStep[] = ['reason', 'name', 'phone', 'slot', 'confirm', 'handover', 'done'];
+  const validSteps: ReceptionistStep[] = ['language', 'reason', 'name', 'phone', 'slot', 'confirm', 'handover', 'done'];
   const nextStep = validSteps.includes(parsed.nextStep as ReceptionistStep)
     ? (parsed.nextStep as ReceptionistStep)
     : params.step;
@@ -193,6 +210,7 @@ export async function runFastVoiceTurn(params: {
 export async function openGeminiLiveSession(params: {
   clinic: ClinicConfig;
   lang: LanguageCode;
+  langConfirmed?: boolean;
   onAudioChunk: (base64Pcm24k: string) => void;
   onInputTranscript: (text: string) => void;
   onOutputTranscript: (text: string) => void;
@@ -214,7 +232,7 @@ export async function openGeminiLiveSession(params: {
       inputAudioTranscription: {},
       outputAudioTranscription: {},
       tools: [{ functionDeclarations: [updateTicketTool, escalateUrgentTool] }],
-      systemInstruction: buildReceptionistInstruction(params.clinic, params.lang),
+      systemInstruction: buildReceptionistInstruction(params.clinic, params.lang, params.langConfirmed ?? false),
     },
     callbacks: {
       onmessage: (message: LiveServerMessage) => {

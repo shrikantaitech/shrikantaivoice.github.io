@@ -1,6 +1,6 @@
 export type LanguageCode = 'en' | 'hi' | 'mr';
 
-export type ReceptionistStep = 'idle' | 'reason' | 'name' | 'phone' | 'slot' | 'confirm' | 'handover' | 'done';
+export type ReceptionistStep = 'idle' | 'language' | 'reason' | 'name' | 'phone' | 'slot' | 'confirm' | 'handover' | 'done';
 
 export interface ClinicConfig {
   clinicId: string;

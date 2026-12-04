@@ -21,8 +21,10 @@ import {
   type AuthenticatedRequest,
 } from './server/auth.ts';
 import {
+  detectPreferredLanguage,
   detectUrgency,
   extractIndianMobile,
+  getLanguageConfirmReply,
   getUrgentHandoverMessage,
   parsePreferredSlot,
 } from './server/clinicNlp.ts';
@@ -290,13 +292,14 @@ app.post('/api/voice/turn', async (req, res) => {
 
     // Sub-5ms deterministic safety guardrail check before calling LLM
     if (detectUrgency(userText)) {
+      const detectedLang = detectPreferredLanguage(userText) ?? lang;
       const latencyMs = Math.max(2, Math.round(performance.now() - t0));
-      const replyText = getUrgentHandoverMessage(lang, clinic);
+      const replyText = getUrgentHandoverMessage(detectedLang, clinic);
       const ticket = upsertTicket({
         id: sessionId,
         clinicId: clinic.clinicId,
         clinicName: clinic.clinicName,
-        language: lang,
+        language: detectedLang,
         patientName: currentTicket.name,
         mobile: currentTicket.phone,
         reason: currentTicket.reason || userText.slice(0, 120),
@@ -309,7 +312,7 @@ app.post('/api/voice/turn', async (req, res) => {
       const escLog = appendTelemetryLog({
         sessionId,
         eventType: 'triage_escalation',
-        language: lang,
+        language: detectedLang,
         latencyMs,
         ttfbMs: latencyMs,
         statusCode: 200,
@@ -328,6 +331,55 @@ app.post('/api/voice/turn', async (req, res) => {
         latencyMs,
         ttfbMs: latencyMs,
         engine: 'safety-guardrail',
+        ticket,
+      });
+      return;
+    }
+
+    // Step 1: Confirm English, Hindi, or Marathi before starting clinical conversation
+    if (step === 'language') {
+      const chosenLang = detectPreferredLanguage(userText);
+      const activeLang: LanguageCode = chosenLang ?? lang;
+      const nextStep: ReceptionistStep = chosenLang ? 'reason' : 'language';
+      const replyText = chosenLang
+        ? getLanguageConfirmReply(chosenLang)
+        : 'Please confirm your preferred language: English, Hindi, or Marathi.';
+      const latencyMs = Math.max(3, Math.round(performance.now() - t0));
+
+      const ticket = upsertTicket({
+        id: sessionId,
+        clinicId: clinic.clinicId,
+        clinicName: clinic.clinicName,
+        language: activeLang,
+        patientName: currentTicket.name,
+        mobile: currentTicket.phone,
+        reason: currentTicket.reason,
+        preferredSlot: currentTicket.slotText,
+        status: 'in_progress',
+        latencyMs,
+      });
+      broadcastTicketUpdate(ticket);
+
+      if (chosenLang) {
+        const turnLog = recordTurnTelemetry({
+          sessionId,
+          language: activeLang,
+          latencyMs,
+          ttfbMs: latencyMs,
+          message: `Caller confirmed language (${activeLang}) in ${latencyMs}ms`,
+        });
+        broadcastTelemetry('log:new', turnLog);
+        broadcastTelemetry('analytics:update', getAnalyticsSnapshot());
+      }
+
+      res.json({
+        replyText,
+        step: nextStep,
+        urgent: false,
+        extracted: {},
+        latencyMs,
+        ttfbMs: latencyMs,
+        engine: 'gemini-4-hydrogen',
         ticket,
       });
       return;

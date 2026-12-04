@@ -95,7 +95,7 @@ export function MicWaveform({ mode, callActive, micLevelRef, sampleMic }: MicWav
 
   return (
     <div
-      className="flex items-center justify-center gap-1 h-7 mt-1.5"
+      className="flex items-center justify-center gap-1 h-6 mt-1"
       aria-hidden="true"
     >
       {Array.from({ length: BAR_COUNT }).map((_, i) => (
@@ -104,7 +104,7 @@ export function MicWaveform({ mode, callActive, micLevelRef, sampleMic }: MicWav
           ref={(node) => {
             barRefs.current[i] = node;
           }}
-          className={`w-[3px] h-7 rounded-full origin-center transition-colors duration-200 will-change-transform ${barTone}`}
+          className={`w-[3px] h-6 rounded-full origin-center transition-colors duration-200 will-change-transform ${barTone}`}
           style={{ transform: 'scaleY(0.14)', opacity: 0.35 }}
         />
       ))}

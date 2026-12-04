@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { ClinicConfig, FrontDeskTicket, LanguageCode } from '../src/shared/types.ts';
-import { detectUrgency, extractIndianMobile, getUrgentHandoverMessage } from './clinicNlp.ts';
+import { detectPreferredLanguage, detectUrgency, extractIndianMobile, getUrgentHandoverMessage } from './clinicNlp.ts';
 import { openGeminiLiveSession } from './geminiClient.ts';
 import {
   appendTelemetryLog,
@@ -104,7 +104,8 @@ export function attachWebSocketHub(server: http.Server): void {
     const sessionId = crypto.randomUUID();
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const langParam = (url.searchParams.get('lang') || 'en') as LanguageCode;
-    const lang: LanguageCode = langParam === 'hi' || langParam === 'mr' ? langParam : 'en';
+    let activeLang: LanguageCode = langParam === 'hi' || langParam === 'mr' ? langParam : 'en';
+    let langConfirmed = url.searchParams.get('langConfirmed') === 'true';
 
     const clinic: ClinicConfig = {
       clinicId: (url.searchParams.get('clinicId') || 'smile-dental-pune').slice(0, 60),
@@ -121,10 +122,10 @@ export function attachWebSocketHub(server: http.Server): void {
     const log = appendTelemetryLog({
       sessionId,
       eventType: 'ws_connect',
-      language: lang,
+      language: activeLang,
       latencyMs: 0,
       statusCode: 101,
-      message: `Live audio WebSocket connected (${clinic.clinicName}, ${lang})`,
+      message: `Live audio WebSocket connected (${clinic.clinicName}, awaiting language confirmation)`,
       encrypted: true,
     });
     broadcastTelemetry('log:new', log);
@@ -134,7 +135,7 @@ export function attachWebSocketHub(server: http.Server): void {
       id: sessionId,
       clinicId: clinic.clinicId,
       clinicName: clinic.clinicName,
-      language: lang,
+      language: activeLang,
       status: 'in_progress',
       latencyMs: 0,
     });
@@ -143,17 +144,37 @@ export function attachWebSocketHub(server: http.Server): void {
     let lastAudioSentAt = 0;
     let recordedFirstChunkLatency = false;
 
+    const applyConfirmedLangFromText = (spokenText: string) => {
+      if (langConfirmed) return;
+      const detected = detectPreferredLanguage(spokenText);
+      if (!detected) return;
+      activeLang = detected;
+      langConfirmed = true;
+      const updated = upsertTicket({
+        id: sessionId,
+        clinicId: clinic.clinicId,
+        clinicName: clinic.clinicName,
+        language: activeLang,
+        latencyMs: 12,
+      });
+      broadcastTicketUpdate(updated);
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(JSON.stringify({ type: 'ticket', ticket: updated, nextStep: 'reason', langConfirmed: true }));
+      }
+    };
+
     try {
       liveSession = await openGeminiLiveSession({
         clinic,
-        lang,
+        lang: activeLang,
+        langConfirmed,
         onAudioChunk: (base64Pcm24k) => {
           if (lastAudioSentAt > 0 && !recordedFirstChunkLatency) {
             const ttfbMs = Math.max(12, Math.round(performance.now() - lastAudioSentAt));
             recordedFirstChunkLatency = true;
             const turnLog = recordTurnTelemetry({
               sessionId,
-              language: lang,
+              language: activeLang,
               latencyMs: ttfbMs,
               ttfbMs,
               message: `Gemini Live audio response streamed in ${ttfbMs}ms`,
@@ -169,12 +190,14 @@ export function attachWebSocketHub(server: http.Server): void {
           }
         },
         onInputTranscript: (text) => {
+          applyConfirmedLangFromText(text);
           if (detectUrgency(text)) {
+            const urgentLang = detectPreferredLanguage(text) ?? activeLang;
             const ticket = upsertTicket({
               id: sessionId,
               clinicId: clinic.clinicId,
               clinicName: clinic.clinicName,
-              language: lang,
+              language: urgentLang,
               reason: text.slice(0, 120),
               urgent: true,
               status: 'escalated',
@@ -185,7 +208,7 @@ export function attachWebSocketHub(server: http.Server): void {
               clientWs.send(
                 JSON.stringify({
                   type: 'urgent',
-                  message: getUrgentHandoverMessage(lang, clinic),
+                  message: getUrgentHandoverMessage(urgentLang, clinic),
                   ticket,
                 }),
               );
@@ -207,13 +230,17 @@ export function attachWebSocketHub(server: http.Server): void {
         },
         onToolCall: (name, args) => {
           if (name === 'updateFrontDeskTicket') {
+            if (args.language === 'en' || args.language === 'hi' || args.language === 'mr') {
+              activeLang = args.language;
+              langConfirmed = true;
+            }
             const mobileRaw = typeof args.mobile === 'string' ? args.mobile : '';
             const validMobile = mobileRaw ? extractIndianMobile(mobileRaw) ?? mobileRaw : undefined;
             const ticket = upsertTicket({
               id: sessionId,
               clinicId: clinic.clinicId,
               clinicName: clinic.clinicName,
-              language: lang,
+              language: activeLang,
               patientName: typeof args.patientName === 'string' ? args.patientName : undefined,
               mobile: validMobile,
               reason: typeof args.reason === 'string' ? args.reason : undefined,
@@ -223,16 +250,17 @@ export function attachWebSocketHub(server: http.Server): void {
             });
             broadcastTicketUpdate(ticket);
             if (clientWs.readyState === WebSocket.OPEN) {
-              clientWs.send(JSON.stringify({ type: 'ticket', ticket }));
+              const nextStep = typeof args.nextStep === 'string' ? args.nextStep : undefined;
+              clientWs.send(JSON.stringify({ type: 'ticket', ticket, nextStep, langConfirmed }));
             }
-            return { ok: true, ticketId: ticket.id };
+            return { ok: true, ticketId: ticket.id, language: activeLang };
           }
           if (name === 'escalateUrgentCase') {
             const ticket = upsertTicket({
               id: sessionId,
               clinicId: clinic.clinicId,
               clinicName: clinic.clinicName,
-              language: lang,
+              language: activeLang,
               reason: typeof args.reason === 'string' ? args.reason : 'Urgent clinical symptom',
               urgent: true,
               status: 'escalated',
@@ -242,7 +270,7 @@ export function attachWebSocketHub(server: http.Server): void {
             const escLog = appendTelemetryLog({
               sessionId,
               eventType: 'triage_escalation',
-              language: lang,
+              language: activeLang,
               latencyMs: 14,
               statusCode: 200,
               message: `Urgent symptom escalated to clinic staff`,
@@ -260,7 +288,7 @@ export function attachWebSocketHub(server: http.Server): void {
           const errLog = appendTelemetryLog({
             sessionId,
             eventType: 'error',
-            language: lang,
+            language: activeLang,
             latencyMs: 0,
             statusCode: 500,
             message: err.message,
@@ -281,12 +309,22 @@ export function attachWebSocketHub(server: http.Server): void {
       if (clientWs.readyState === WebSocket.OPEN) {
         clientWs.send(JSON.stringify({ type: 'ready', sessionId, engine: 'gemini-3.8-live' }));
       }
+      const greetInstruction = `Hello, I am Aditi from ${clinic.clinicName}. Which language would you prefer — English, Hindi, or Marathi?`;
+      liveSession.sendClientContent({
+        turns: [
+          {
+            role: 'user',
+            parts: [{ text: `Call connected. Introduce yourself warmly aloud and ask which language the caller prefers (English, Hindi, or Marathi): "${greetInstruction}"` }],
+          },
+        ],
+        turnComplete: true,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to initialize Gemini Live session';
       const errLog = appendTelemetryLog({
         sessionId,
         eventType: 'error',
-        language: lang,
+        language: activeLang,
         latencyMs: 0,
         statusCode: 500,
         message: msg,
@@ -313,6 +351,7 @@ export function attachWebSocketHub(server: http.Server): void {
             audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
           });
         } else if (msg.type === 'text' && msg.text) {
+          applyConfirmedLangFromText(msg.text);
           lastAudioSentAt = performance.now();
           recordedFirstChunkLatency = false;
           liveSession.sendRealtimeInput({
@@ -336,7 +375,7 @@ export function attachWebSocketHub(server: http.Server): void {
       const closeLog = appendTelemetryLog({
         sessionId,
         eventType: 'ws_disconnect',
-        language: lang,
+        language: activeLang,
         latencyMs: 0,
         statusCode: 1000,
         message: `Live audio WebSocket closed`,

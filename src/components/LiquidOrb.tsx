@@ -43,7 +43,7 @@ export function LiquidOrb({ mode, size = 210, micLevelRef }: LiquidOrbProps) {
       amp += (target - amp) * 0.22;
 
       const c = size / 2;
-      const R = size / 2 - 14;
+      const R = size / 2 - 8;
       const palette =
         m === 'listening'
           ? {

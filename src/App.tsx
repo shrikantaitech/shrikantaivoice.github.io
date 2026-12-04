@@ -203,18 +203,21 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F5F5F7] text-[#1D1D1F]">
-      {/* Apple-Style Frosted 3-Zone Top Bar */}
-      <header className="sticky top-0 z-30 bg-[#F5F5F7]/80 backdrop-blur-xl border-b border-black/[0.08]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
+      {/* Apple-Style Frosted 3-Zone Top Bar (2-row clean stack on mobile, single row on md+) */}
+      <header className="sticky top-0 z-30 bg-[#F5F5F7]/85 backdrop-blur-xl border-b border-black/[0.08]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-wrap md:flex-nowrap items-center justify-between gap-x-4 md:gap-x-8">
           <button
             type="button"
             onClick={() => setActiveTab('voice')}
-            className="font-display text-[17px] font-semibold tracking-[-0.02em] text-[#1D1D1F] whitespace-nowrap shrink-0 cursor-pointer"
+            className="order-1 h-12 md:h-14 flex items-center font-display text-[15px] sm:text-[17px] font-semibold tracking-[-0.02em] text-[#1D1D1F] whitespace-nowrap shrink-0 cursor-pointer"
           >
             ShrikantAI Innovation
           </button>
 
-          <nav className="flex items-center gap-6 sm:gap-8 overflow-x-auto text-[13px] font-medium" aria-label="Clinic navigation">
+          <nav
+            className="order-3 md:order-2 w-full md:w-auto flex items-center justify-between md:justify-center gap-2 sm:gap-8 border-t border-black/[0.06] md:border-t-0 text-[13px] font-medium"
+            aria-label="Clinic navigation"
+          >
             {(
               [
                 { id: 'voice', label: 'Receptionist' },
@@ -226,7 +229,7 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`py-4 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
+                className={`flex-1 md:flex-none text-center py-2.5 md:py-4 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                   activeTab === tab.id
                     ? 'text-[#1D1D1F] font-semibold border-[#0071E3]'
                     : 'text-[#6E6E73] hover:text-[#1D1D1F] border-transparent'
@@ -237,13 +240,13 @@ export default function App() {
             ))}
           </nav>
 
-          <div className="shrink-0">
+          <div className="order-2 md:order-3 h-12 md:h-14 flex items-center shrink-0">
             {backendAvailable ? (
               authUser ? (
                 <button
                   type="button"
                   onClick={handleSignOut}
-                  className="px-4 py-1.5 rounded-full border border-black/15 bg-white text-xs font-medium text-[#1D1D1F] hover:bg-[#E8E8ED] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-3.5 sm:px-4 py-1.5 rounded-full border border-black/15 bg-white text-xs font-medium text-[#1D1D1F] hover:bg-[#E8E8ED] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Sign Out
                 </button>
@@ -251,7 +254,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setAuthModalOpen(true)}
-                  className="px-4 py-1.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-3.5 sm:px-4 py-1.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Staff Login
                 </button>
@@ -261,7 +264,7 @@ export default function App() {
                 href={`https://wa.me/${clinic.clinicWhatsApp}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-4 py-1.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 inline-block"
+                className="px-3.5 sm:px-4 py-1.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 inline-block"
               >
                 WhatsApp Clinic
               </a>
@@ -271,7 +274,7 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-12">
         {activeTab === 'voice' && (
           <VoiceStudio
             clinic={clinic}

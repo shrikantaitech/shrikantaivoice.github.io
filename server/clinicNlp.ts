@@ -98,3 +98,30 @@ export function getUrgentHandoverMessage(lang: LanguageCode, clinic: ClinicConfi
   }
   return `I am sorry you are in discomfort. I cannot give medical advice, so I am handing this straight to our clinical staff right away. Please call ${clinic.clinicPhone} now, or visit the nearest hospital if it is an emergency.`;
 }
+
+export function detectPreferredLanguage(raw: string): LanguageCode | null {
+  const t = raw.trim().toLowerCase();
+  if (!t) return null;
+
+  // Explicit language choice (spoken, typed, or chip)
+  if (/(\bmarathi\b|मराठी)/i.test(t)) return 'mr';
+  if (/(\bhindi\b|\bhindee\b|हिंदी|हिन्दी)/i.test(t)) return 'hi';
+  if (/(\benglish\b|\binglish\b|अंग्रेजी|इंग्रजी|इंग्लिश)/i.test(t)) return 'en';
+
+  // Implicit language cues if spoken directly in Marathi or Hindi
+  if (/(मला|माझे|माझं|तुम्ही|दुखत|दुखतोय|उद्या|सकाळी|होय|आहेत|कधी)/.test(t)) return 'mr';
+  if (/(मुझे|मेरा|मेरी|आप|हूँ|हूं|दर्द|कल|सुबह|हाँ|नहीं|चाहिए)/.test(t)) return 'hi';
+
+  return null;
+}
+
+export function getLanguageConfirmReply(lang: LanguageCode): string {
+  if (lang === 'hi') {
+    return 'धन्यवाद! हम हिंदी में बात करेंगे। बताइए, मैं आपकी क्या मदद कर सकती हूँ?';
+  }
+  if (lang === 'mr') {
+    return 'धन्यवाद! आपण मराठीतून बोलूया. सांगा, मी तुम्हाला कशी मदत करू शकते?';
+  }
+  return 'Thank you! We will continue in English. How can I help you today?';
+}
+
