@@ -9,7 +9,7 @@ interface PhoneChannelsPanelProps {
   onSaveAgent: (next: ClinicConfig) => void;
 }
 
-const STORAGE_KEY = 'omnidim_virtual_numbers_v1';
+const STORAGE_KEY = 'shrikantai_virtual_numbers_v1';
 
 const DEFAULT_NUMBERS: VirtualPhoneNumber[] = [
   {
@@ -106,7 +106,7 @@ export function PhoneChannelsPanel({
       id: `num-${Date.now().toString(36)}`,
       number: `+91 ${newCity} ${suffix1} ${suffix2}`,
       region: cityMap[newCity] || 'India SIP',
-      provider: 'OmniDim SIP Cloud',
+      provider: 'ShrikantAI SIP Cloud',
       assignedAgentId: activeAgent.agentId || activeAgent.clinicId,
       inboundEnabled: true,
       outboundEnabled: true,

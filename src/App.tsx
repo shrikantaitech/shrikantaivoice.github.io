@@ -41,9 +41,10 @@ type PlatformSection =
   | 'phone_numbers'
   | 'integrations';
 
-const AGENTS_STORAGE_KEY = 'omnidim_agents_v1';
+const AGENTS_STORAGE_KEY = 'shrikantai_agents_v1';
+const LEGACY_AGENTS_STORAGE_KEY = 'omnidim_agents_v1';
 const LEGACY_INDUSTRY_STORAGE_KEY = 'aditi_industry_configs_v1';
-const ACTIVE_AGENT_STORAGE_KEY = 'omnidim_active_agent_v1';
+const ACTIVE_AGENT_STORAGE_KEY = 'shrikantai_active_agent_v1';
 
 const NAV_ITEMS: Array<{
   id: PlatformSection;
@@ -79,7 +80,9 @@ function loadInitialAgentsState(): {
 
   if (typeof window !== 'undefined') {
     try {
-      const savedListRaw = window.localStorage.getItem(AGENTS_STORAGE_KEY);
+      const savedListRaw =
+        window.localStorage.getItem(AGENTS_STORAGE_KEY) ??
+        window.localStorage.getItem(LEGACY_AGENTS_STORAGE_KEY);
       if (savedListRaw) {
         const parsed = JSON.parse(savedListRaw) as ClinicConfig[];
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -331,7 +334,7 @@ export default function App() {
   useEffect(() => {
     const agent = getEffectiveWorkflow(clinic).agentName?.trim() || 'Aditi';
     const preset = getPresetMeta(clinic.industry);
-    document.title = `${agent} · ${clinic.clinicName} (${preset.name}) — OmniDimension Voice AI Platform`;
+    document.title = `${agent} · ${clinic.clinicName} (${preset.name}) — ShrikantAI Voice Cloud`;
   }, [clinic]);
 
   useEffect(() => {
@@ -463,9 +466,9 @@ export default function App() {
           </div>
           <div className="leading-tight">
             <div className="font-display font-semibold text-sm text-slate-900 tracking-tight">
-              OmniDimension
+              ShrikantAI
             </div>
-            <div className="text-[11px] text-slate-500">ShrikantAI Voice Cloud</div>
+            <div className="text-[11px] text-slate-500">Aditi Voice Cloud</div>
           </div>
         </button>
         <button
@@ -583,7 +586,7 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-xs text-slate-500 min-w-0">
-              <span className="font-semibold text-slate-900 hidden sm:inline">OmniDimension</span>
+              <span className="font-semibold text-slate-900 hidden sm:inline">ShrikantAI</span>
               <span className="hidden sm:inline">/</span>
               <span className="font-medium text-slate-800 whitespace-nowrap">{SECTION_TITLES[section]}</span>
               <span className="hidden md:inline">/</span>

@@ -8,7 +8,7 @@ interface CampaignsPanelProps {
   onLaunchVoiceTestForAgent: (agentId: string) => void;
 }
 
-const STORAGE_KEY = 'omnidim_campaigns_v1';
+const STORAGE_KEY = 'shrikantai_campaigns_v1';
 
 const DEFAULT_CAMPAIGNS: BulkCampaign[] = [
   {

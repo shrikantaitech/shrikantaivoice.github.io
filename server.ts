@@ -1147,7 +1147,7 @@ app.post('/api/integrations/webhook/test', async (req, res) => {
   try {
     const validatedUrl = validateExternalWebhookUrl(webhookUrl);
     const payloadJson = JSON.stringify({
-      event: 'omnidimension.webhook.test',
+      event: 'shrikantai.webhook.test',
       clinicName,
       sampleLead: {
         patientName: 'Aarav Deshmukh',
@@ -1162,7 +1162,7 @@ app.post('/api/integrations/webhook/test', async (req, res) => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-OmniDimension-Signature': sig,
+        'X-ShrikantAI-Signature': sig,
       },
       body: payloadJson,
     });

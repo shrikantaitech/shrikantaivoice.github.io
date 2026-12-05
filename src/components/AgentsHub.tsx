@@ -237,7 +237,7 @@ export function AgentsHub({
             <div>
               <h1 className="text-lg font-semibold text-slate-900">Voice Agent Fleet</h1>
               <p className="text-xs text-slate-500 mt-0.5">
-                Select any agent to open the OmniDimension Studio or create a custom voice workflow.
+                Select any agent to open the Agent Studio or create a custom voice workflow.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -363,7 +363,7 @@ export function AgentsHub({
           </div>
         </div>
       ) : (
-        /* OmniDimension Studio View for Active Agent */
+        /* Agent Studio View for Active Agent */
         activeAgent &&
         activeWorkflow && (
           <div className="space-y-5">
@@ -687,7 +687,7 @@ export function AgentsHub({
                         type="url"
                         value={webhookUrl}
                         onChange={(e) => setWebhookUrl(e.target.value)}
-                        placeholder="https://api.yourcrm.com/webhooks/omnidimension"
+                        placeholder="https://api.yourcrm.com/webhooks/shrikantai"
                         className="w-full rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2 text-xs font-mono text-slate-900 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-indigo-600"
                       />
                     </div>

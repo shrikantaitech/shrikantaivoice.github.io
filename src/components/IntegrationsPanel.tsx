@@ -84,7 +84,7 @@ export function IntegrationsPanel({
   };
 
   const origin =
-    typeof window !== 'undefined' ? window.location.origin : 'https://your-omnidim-host.example.com';
+    typeof window !== 'undefined' ? window.location.origin : 'https://voice.shrikantai.example.com';
 
   const curlSnippet = `curl -X POST "${origin}/api/voice/turn" \\
   -H "Content-Type: application/json" \\
