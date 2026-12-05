@@ -381,6 +381,7 @@ function normalizeClinicConfig(rawClinic: Record<string, unknown> | undefined): 
   const workflow = normalizeWorkflowConfig(rawClinic?.workflow, industry);
 
   return {
+    agentId: typeof rawClinic?.agentId === 'string' ? rawClinic.agentId.slice(0, 60) : undefined,
     clinicId: String(rawClinic?.clinicId || `${industry}-${preset.defaultOrgName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`).slice(0, 60),
     clinicName: String(rawClinic?.clinicName || preset.defaultOrgName).slice(0, 60),
     clinicWhatsApp: String(rawClinic?.clinicWhatsApp || '917066100748').slice(0, 20),
@@ -391,6 +392,27 @@ function normalizeClinicConfig(rawClinic: Record<string, unknown> | undefined): 
     closeHour: Number(rawClinic?.closeHour || preset.defaultCloseHour),
     industry,
     workflow,
+    leadWebhookUrl: typeof rawClinic?.leadWebhookUrl === 'string' ? rawClinic.leadWebhookUrl.slice(0, 240) : undefined,
+    customSystemPrompt:
+      typeof rawClinic?.customSystemPrompt === 'string'
+        ? rawClinic.customSystemPrompt.slice(0, 1200)
+        : undefined,
+    knowledgeNotes:
+      typeof rawClinic?.knowledgeNotes === 'string'
+        ? rawClinic.knowledgeNotes.slice(0, 2400)
+        : undefined,
+    voiceProvider:
+      rawClinic?.voiceProvider === 'gemini-kore' ||
+      rawClinic?.voiceProvider === 'browser' ||
+      rawClinic?.voiceProvider === 'sarvam-bulbul-v3'
+        ? rawClinic.voiceProvider
+        : 'sarvam-bulbul-v3',
+    ttsSpeaker:
+      rawClinic?.ttsSpeaker === 'neha' ||
+      rawClinic?.ttsSpeaker === 'rohan' ||
+      rawClinic?.ttsSpeaker === 'priya'
+        ? rawClinic.ttsSpeaker
+        : 'priya',
   };
 }
 
@@ -718,14 +740,23 @@ async function streamTtsWithFallback(
   text: string,
   lang: LanguageCode,
   onChunk: (chunk: string) => void,
+  options?: { voiceProvider?: ClinicConfig['voiceProvider']; ttsSpeaker?: ClinicConfig['ttsSpeaker'] },
 ): Promise<boolean> {
+  if (options?.voiceProvider === 'browser') {
+    return false;
+  }
   let emitted = false;
-  if (isSarvamConfigured()) {
+  if (options?.voiceProvider !== 'gemini-kore' && isSarvamConfigured()) {
     try {
-      await streamSarvamTts(text, lang, (chunk) => {
-        emitted = true;
-        onChunk(chunk);
-      });
+      await streamSarvamTts(
+        text,
+        lang,
+        (chunk) => {
+          emitted = true;
+          onChunk(chunk);
+        },
+        options?.ttsSpeaker,
+      );
     } catch {
       // Fall through to Gemini Indian-style TTS if Sarvam key is invalid or temporarily unreachable
     }
@@ -803,9 +834,14 @@ app.post('/api/voice/turn', async (req, res) => {
 
     if (!clientClosed && result.replyText) {
       try {
-        await streamTtsWithFallback(result.replyText, result.ticket.language, (chunk) => {
-          writeNdjson({ type: 'audio', chunk });
-        });
+        await streamTtsWithFallback(
+          result.replyText,
+          result.ticket.language,
+          (chunk) => {
+            writeNdjson({ type: 'audio', chunk });
+          },
+          { voiceProvider: clinic.voiceProvider, ttsSpeaker: clinic.ttsSpeaker },
+        );
       } catch {
         // Client falls back to browser TTS if server TTS fails
       }
@@ -904,9 +940,14 @@ app.post('/api/voice/converse', express.json({ limit: '3mb' }), async (req, res)
 
     if (wantAudio && !clientClosed && result.replyText) {
       try {
-        await streamTtsWithFallback(result.replyText, result.ticket.language, (chunk) => {
-          writeNdjson({ type: 'audio', chunk });
-        });
+        await streamTtsWithFallback(
+          result.replyText,
+          result.ticket.language,
+          (chunk) => {
+            writeNdjson({ type: 'audio', chunk });
+          },
+          { voiceProvider: clinic.voiceProvider, ttsSpeaker: clinic.ttsSpeaker },
+        );
       } catch {
         // Client falls back to browser TTS cleanly if audio stream fails
       }
@@ -934,6 +975,16 @@ app.post('/api/voice/converse', express.json({ limit: '3mb' }), async (req, res)
 app.post('/api/voice/tts', async (req, res) => {
   const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 600) : '';
   const lang: LanguageCode = req.body?.lang === 'hi' || req.body?.lang === 'mr' ? req.body.lang : 'en';
+  const voiceProvider =
+    req.body?.voiceProvider === 'gemini-kore' ||
+    req.body?.voiceProvider === 'browser' ||
+    req.body?.voiceProvider === 'sarvam-bulbul-v3'
+      ? req.body.voiceProvider
+      : undefined;
+  const ttsSpeaker =
+    req.body?.ttsSpeaker === 'neha' || req.body?.ttsSpeaker === 'rohan' || req.body?.ttsSpeaker === 'priya'
+      ? req.body.ttsSpeaker
+      : undefined;
   if (!text) {
     res.status(400).json({ error: 'empty_text' });
     return;
@@ -955,7 +1006,7 @@ app.post('/api/voice/tts', async (req, res) => {
   };
 
   try {
-    await streamTtsWithFallback(text, lang, emitChunk);
+    await streamTtsWithFallback(text, lang, emitChunk, { voiceProvider, ttsSpeaker });
     if (!res.writableEnded) res.end();
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'TTS streaming error';
@@ -1082,6 +1133,44 @@ app.post('/api/integrations/lambda/dispatch', requireAuth('lambda:dispatch'), as
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Lambda dispatch failed';
     res.status(400).json({ error: 'dispatch_failed', message });
+  }
+});
+
+app.post('/api/integrations/webhook/test', async (req, res) => {
+  const t0 = performance.now();
+  const webhookUrl = typeof req.body?.webhookUrl === 'string' ? req.body.webhookUrl.trim() : '';
+  const clinicName = typeof req.body?.clinicName === 'string' ? req.body.clinicName.slice(0, 60) : 'Demo Agent';
+  if (!webhookUrl) {
+    res.status(400).json({ error: 'missing_url', message: 'Provide an HTTPS webhook URL.' });
+    return;
+  }
+  try {
+    const validatedUrl = validateExternalWebhookUrl(webhookUrl);
+    const payloadJson = JSON.stringify({
+      event: 'omnidimension.webhook.test',
+      clinicName,
+      sampleLead: {
+        patientName: 'Aarav Deshmukh',
+        mobile: '+919876543210',
+        preferredSlot: 'Tomorrow 11:00 AM',
+        language: 'mr',
+      },
+      sentAt: new Date().toISOString(),
+    });
+    const sig = signWebhookPayload(payloadJson, process.env.AWS_LAMBDA_API_KEY || 'aditi-hmac-signing-key');
+    const upstream = await fetch(validatedUrl.toString(), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-OmniDimension-Signature': sig,
+      },
+      body: payloadJson,
+    });
+    const latencyMs = Math.round(performance.now() - t0);
+    res.json({ ok: upstream.ok, status: upstream.status, latencyMs, host: validatedUrl.hostname });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Webhook test failed';
+    res.status(400).json({ error: 'webhook_failed', message });
   }
 });
 

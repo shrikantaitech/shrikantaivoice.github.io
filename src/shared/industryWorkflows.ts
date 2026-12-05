@@ -421,7 +421,10 @@ export function buildClinicConfigForIndustry(
 ): ClinicConfig {
   const meta = INDUSTRY_PRESETS[industry];
   return {
-    clinicId: `${industry}-${meta.defaultOrgName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+    agentId: existing?.agentId || `agent-${industry}-default`,
+    clinicId:
+      existing?.clinicId ||
+      `${industry}-${meta.defaultOrgName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
     clinicName: existing?.clinicName || meta.defaultOrgName,
     clinicWhatsApp: existing?.clinicWhatsApp || '917066100748',
     clinicPhone: existing?.clinicPhone || '+91 70661 00748',
@@ -432,6 +435,26 @@ export function buildClinicConfigForIndustry(
     industry,
     workflow: savedWorkflow ? cloneWorkflowConfig(savedWorkflow) : cloneWorkflowConfig(meta.workflow),
     leadWebhookUrl: existing?.leadWebhookUrl,
+    customSystemPrompt: existing?.customSystemPrompt,
+    knowledgeNotes: existing?.knowledgeNotes,
+    voiceProvider: existing?.voiceProvider || 'sarvam-bulbul-v3',
+    ttsSpeaker: existing?.ttsSpeaker || 'priya',
+    llmModel: existing?.llmModel || 'gemini-2.5-flash',
+    assignedNumber:
+      existing?.assignedNumber ||
+      (industry === 'dental'
+        ? '+91 20 7117 8420'
+        : industry === 'dermatologist'
+          ? '+91 20 7117 8421'
+          : '+91 20 7117 8422'),
+    channels: existing?.channels ?? {
+      webWidget: true,
+      whatsapp: true,
+      inboundPhone: true,
+      outboundCampaign: true,
+    },
+    agentStatus: existing?.agentStatus || 'live',
+    updatedAt: existing?.updatedAt || new Date().toISOString(),
   };
 }
 

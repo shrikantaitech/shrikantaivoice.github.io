@@ -103,6 +103,12 @@ export function buildReceptionistInstruction(
     `- Industry: ${preset.name}. Organization & Location: ${clinic.clinicName}, ${clinic.address}. Open daily ${hours}.`,
     `- ${preset.defaultFeeLabel}: ${clinic.consultFee || preset.defaultFeeValue}. Phone/WhatsApp: ${clinic.clinicPhone}.`,
     `- Services / Programs: ${workflow.servicesSummary}`,
+    clinic.knowledgeNotes?.trim()
+      ? `KNOWLEDGE BASE & POLICY NOTES (USE TO ANSWER CALLER QUESTIONS ACCURATELY):\n${clinic.knowledgeNotes.trim().slice(0, 1800)}`
+      : '',
+    clinic.customSystemPrompt?.trim()
+      ? `CUSTOM PERSONA & SCRIPT OVERRIDE:\n${clinic.customSystemPrompt.trim().slice(0, 800)}`
+      : '',
     workflow.closingNote ? `- Closing note when confirmed: ${workflow.closingNote}` : '',
     `CUSTOM WORKFLOW STEPS CONFIGURED BY END USER (FOLLOW THIS EXACT ORDER):`,
     workflowOutline,

@@ -12,6 +12,7 @@ import { mapLangToSarvam, mapSarvamLangToApp } from '../server/sarvamClient.ts';
 import { encodeFloat32ChunksToWavBase64 } from '../src/utils/audioEngine.ts';
 import { signWebhookPayload } from '../server/crypto.ts';
 import { buildClinicConfigForIndustry } from '../src/shared/industryWorkflows.ts';
+import { buildReceptionistInstruction } from '../server/geminiClient.ts';
 import { handler as lambdaHandler } from '../infra/aws/lambda/leadWebhookHandler.ts';
 
 describe('Multi-Language Clinic NLP & AWS Lambda Handler', () => {
@@ -271,5 +272,26 @@ describe('Multi-Language Clinic NLP & AWS Lambda Handler', () => {
     expect(wavBuf.toString('ascii', 0, 4)).toBe('RIFF');
     expect(wavBuf.toString('ascii', 8, 12)).toBe('WAVE');
     expect(wavBuf.length).toBe(44 + 8);
+  });
+
+  it('injects custom Knowledge Base notes and System Prompt into Gemini and static engines', () => {
+    const base = buildClinicConfigForIndustry('dental', {
+      knowledgeNotes: 'Basement B1 has free two-wheeler and car parking for all patients.',
+      customSystemPrompt: 'Always mention zero-cost EMI for braces plans above ₹15,000.',
+    });
+
+    const instruction = buildReceptionistInstruction(base, 'mr', true);
+    expect(instruction).toContain('Basement B1 has free two-wheeler and car parking');
+    expect(instruction).toContain('zero-cost EMI for braces plans');
+
+    const kbTurn = runStaticClinicTurn({
+      sessionId: 'sess-kb-1',
+      lang: 'en',
+      step: 'reason',
+      userText: 'Do you have parking available?',
+      clinic: base,
+      currentTicket: {},
+    });
+    expect(kbTurn.replyText).toContain('Basement B1');
   });
 });

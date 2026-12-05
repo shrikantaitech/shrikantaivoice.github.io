@@ -16,6 +16,7 @@ import type {
 
 interface WorkflowBuilderProps {
   clinic: ClinicConfig;
+  embeddedSection?: 'all' | 'persona' | 'workflow';
   onSelectIndustry: (industry: IndustryId) => void;
   onSaveConfig: (nextClinic: ClinicConfig) => void;
   onResetIndustry: (industry: IndustryId) => ClinicConfig;
@@ -34,6 +35,7 @@ const STEP_KIND_LABELS: Record<WorkflowStepKind, string> = {
 
 export function WorkflowBuilder({
   clinic,
+  embeddedSection = 'all',
   onSelectIndustry,
   onSaveConfig,
   onResetIndustry,
@@ -182,7 +184,8 @@ export function WorkflowBuilder({
 
     setErrorNotice('');
     return {
-      clinicId: `${activeIndustry}-${slug || 'org'}`,
+      ...clinic,
+      clinicId: clinic.agentId ? clinic.clinicId : `${activeIndustry}-${slug || 'org'}`,
       clinicName: orgName.trim().slice(0, 50) || preset.defaultOrgName,
       clinicWhatsApp: fullWa,
       clinicPhone: `+91 ${fullWa.slice(2, 7)} ${fullWa.slice(7)}`,
@@ -193,6 +196,7 @@ export function WorkflowBuilder({
       industry: activeIndustry,
       workflow: nextWorkflow,
       leadWebhookUrl: clinic.leadWebhookUrl,
+      updatedAt: new Date().toISOString(),
     };
   };
 
@@ -216,51 +220,56 @@ export function WorkflowBuilder({
 
   const activeSteps = workflow.steps.filter((s) => s.enabled);
 
+  const isEmbedded = embeddedSection !== 'all';
+
   return (
-    <div className="space-y-6 sm:space-y-8">
-      {/* Header + Industry Switcher */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-1">
-        <div>
-          <h1 className="text-2xl sm:text-4xl font-semibold tracking-[-0.03em] text-[#1D1D1F] [text-wrap:balance]">
-            Custom Industry Voice Workflow
-          </h1>
-          <p className="text-sm sm:text-base text-[#6E6E73] mt-1.5 max-w-2xl">
-            Pick your industry, customize the exact questions and order Aditi follows on calls, then launch live.
-          </p>
-        </div>
+    <div className={isEmbedded ? 'space-y-5' : 'space-y-6 sm:space-y-8'}>
+      {/* Header + Industry Switcher (hidden when embedded in Agent Studio) */}
+      {!isEmbedded && (
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-1">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 [text-wrap:balance]">
+              Custom Industry Voice Workflow
+            </h1>
+            <p className="text-sm text-slate-500 mt-1 max-w-2xl">
+              Pick your industry, customize the exact questions and order the agent follows on calls, then launch live.
+            </p>
+          </div>
 
-        <div
-          className="inline-flex items-center p-1 rounded-xl bg-black/[0.05] border border-black/[0.05] self-start lg:self-auto"
-          role="tablist"
-          aria-label="Select industry preset"
-        >
-          {(['dental', 'dermatologist', 'ngo'] as const).map((ind) => {
-            const selected = activeIndustry === ind;
-            return (
-              <button
-                key={ind}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => onSelectIndustry(ind)}
-                className={`px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  selected
-                    ? 'bg-white text-[#1D1D1F] shadow-[0_1px_4px_rgba(0,0,0,0.08)]'
-                    : 'text-[#6E6E73] hover:text-[#1D1D1F]'
-                }`}
-              >
-                {INDUSTRY_PRESETS[ind].name}
-              </button>
-            );
-          })}
+          <div
+            className="inline-flex items-center p-1 rounded-lg bg-slate-100 border border-slate-200 self-start lg:self-auto"
+            role="tablist"
+            aria-label="Select industry preset"
+          >
+            {(['dental', 'dermatologist', 'ngo'] as const).map((ind) => {
+              const selected = activeIndustry === ind;
+              return (
+                <button
+                  key={ind}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => onSelectIndustry(ind)}
+                  className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    selected
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {INDUSTRY_PRESETS[ind].name}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className={isEmbedded ? 'space-y-5' : 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'}>
         {/* Left 8 cols: Editor */}
-        <div className="lg:col-span-8 space-y-6">
+        <div className={isEmbedded ? 'space-y-5' : 'lg:col-span-8 space-y-6'}>
           {/* Organization & Assistant Profile */}
-          <section className="rounded-[24px] bg-white border border-black/[0.06] shadow-[0_8px_30px_rgba(0,0,0,0.03)] p-5 sm:p-7 space-y-5">
+          {(embeddedSection === 'all' || embeddedSection === 'persona') && (
+          <section className="rounded-xl bg-white border border-slate-200 p-5 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-black/[0.06]">
               <div>
                 <h2 className="text-base sm:text-lg font-semibold text-[#1D1D1F]">
@@ -412,9 +421,11 @@ export function WorkflowBuilder({
               </div>
             </div>
           </section>
+          )}
 
           {/* Ordered Call Flow Steps */}
-          <section className="rounded-[24px] bg-white border border-black/[0.06] shadow-[0_8px_30px_rgba(0,0,0,0.03)] p-5 sm:p-7 space-y-4">
+          {(embeddedSection === 'all' || embeddedSection === 'workflow') && (
+          <section className="rounded-xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
             <div className="pb-3 border-b border-black/[0.06]">
               <h2 className="text-base sm:text-lg font-semibold text-[#1D1D1F]">
                 02. Conversation Step Order & Custom Questions
@@ -567,9 +578,11 @@ export function WorkflowBuilder({
               </button>
             </div>
           </section>
+          )}
 
           {/* Escalation & Closing Behavior */}
-          <section className="rounded-[24px] bg-white border border-black/[0.06] shadow-[0_8px_30px_rgba(0,0,0,0.03)] p-5 sm:p-7 space-y-4">
+          {(embeddedSection === 'all' || embeddedSection === 'workflow') && (
+          <section className="rounded-xl bg-white border border-slate-200 p-5 sm:p-6 space-y-4">
             <div className="pb-3 border-b border-black/[0.06]">
               <h2 className="text-base sm:text-lg font-semibold text-[#1D1D1F]">
                 03. Urgent Triage & Closing Rules
@@ -622,83 +635,117 @@ export function WorkflowBuilder({
               </div>
             </div>
           </section>
+          )}
         </div>
 
-        {/* Right 4 cols: Live Active Sequence Preview + Save Actions */}
-        <aside className="lg:col-span-4 rounded-[24px] bg-white border border-black/[0.06] shadow-[0_8px_30px_rgba(0,0,0,0.03)] p-5 sm:p-7 space-y-5 lg:sticky lg:top-20">
-          <div className="pb-3 border-b border-black/[0.06]">
-            <div className="text-xs font-medium text-[#0071E3]">{preset.name}</div>
-            <h2 className="text-lg font-semibold text-[#1D1D1F] mt-0.5">
-              Active Voice Bot Flow
-            </h2>
-            <p className="text-xs text-[#6E6E73] mt-1">
-              {activeSteps.length} active steps · Answers FAQs in English, Hindi, or Marathi at any point.
-            </p>
-          </div>
-
-          <ol className="space-y-3 text-xs">
-            <li className="flex items-start gap-2.5">
-              <span className="font-mono text-[11px] text-[#6E6E73] tabular-nums pt-0.5">00</span>
-              <div>
-                <div className="font-semibold text-[#1D1D1F]">Call Connected</div>
-                <div className="text-[#6E6E73] mt-0.5 line-clamp-2">
-                  {workflow.greetingLine
-                    .replace(/\{agentName\}/gi, workflow.agentName || 'Aditi')
-                    .replace(/\{orgName\}/gi, orgName || preset.defaultOrgName)}
-                </div>
-              </div>
-            </li>
-            {activeSteps.map((s, idx) => (
-              <li key={s.id} className="flex items-start gap-2.5 pt-2 border-t border-black/[0.05]">
-                <span className="font-mono text-[11px] text-[#0071E3] font-semibold tabular-nums pt-0.5">
-                  {String(idx + 1).padStart(2, '0')}
+        {/* Save Bar / Sequence Preview */}
+        {isEmbedded ? (
+          <div className="rounded-xl bg-white border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs">
+              {errorNotice ? (
+                <span className="font-medium text-red-600" role="alert">{errorNotice}</span>
+              ) : saveNotice ? (
+                <span className="font-medium text-emerald-700" aria-live="polite">{saveNotice}</span>
+              ) : (
+                <span className="text-slate-500">
+                  {activeSteps.length} active workflow steps · Changes apply to live voice calls immediately after saving.
                 </span>
-                <div className="min-w-0">
-                  <div className="font-semibold text-[#1D1D1F]">{s.label}</div>
-                  <div className="text-[#6E6E73] mt-0.5 leading-relaxed">{s.promptHint}</div>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleSave(false)}
+                className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-900 font-medium text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Save Changes
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSave(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>Save & Test</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <aside className="lg:col-span-4 rounded-xl bg-white border border-slate-200 p-5 sm:p-6 space-y-5 lg:sticky lg:top-20">
+            <div className="pb-3 border-b border-slate-200">
+              <div className="text-xs font-medium text-indigo-600">{preset.name}</div>
+              <h2 className="text-lg font-semibold text-slate-900 mt-0.5">
+                Active Voice Bot Flow
+              </h2>
+              <p className="text-xs text-slate-500 mt-1">
+                {activeSteps.length} active steps · Answers FAQs in English, Hindi, or Marathi at any point.
+              </p>
+            </div>
+
+            <ol className="space-y-3 text-xs">
+              <li className="flex items-start gap-2.5">
+                <span className="font-mono text-[11px] text-slate-500 tabular-nums pt-0.5">00</span>
+                <div>
+                  <div className="font-semibold text-slate-900">Call Connected</div>
+                  <div className="text-slate-500 mt-0.5 line-clamp-2">
+                    {workflow.greetingLine
+                      .replace(/\{agentName\}/gi, workflow.agentName || 'Aditi')
+                      .replace(/\{orgName\}/gi, orgName || preset.defaultOrgName)}
+                  </div>
                 </div>
               </li>
-            ))}
-            <li className="flex items-start gap-2.5 pt-2 border-t border-black/[0.05]">
-              <span className="font-mono text-[11px] text-[#248A3D] font-semibold tabular-nums pt-0.5">END</span>
-              <div>
-                <div className="font-semibold text-[#248A3D]">Ticket Ready & Auto-Disconnect</div>
-                <div className="text-[#6E6E73] mt-0.5">
-                  {workflow.closingNote || 'Saves request and disconnects automatically after final reply.'}
+              {activeSteps.map((s, idx) => (
+                <li key={s.id} className="flex items-start gap-2.5 pt-2 border-t border-slate-100">
+                  <span className="font-mono text-[11px] text-indigo-600 font-semibold tabular-nums pt-0.5">
+                    {String(idx + 1).padStart(2, '0')}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900">{s.label}</div>
+                    <div className="text-slate-500 mt-0.5 leading-relaxed">{s.promptHint}</div>
+                  </div>
+                </li>
+              ))}
+              <li className="flex items-start gap-2.5 pt-2 border-t border-slate-100">
+                <span className="font-mono text-[11px] text-emerald-700 font-semibold tabular-nums pt-0.5">END</span>
+                <div>
+                  <div className="font-semibold text-emerald-700">Ticket Ready & Auto-Disconnect</div>
+                  <div className="text-slate-500 mt-0.5">
+                    {workflow.closingNote || 'Saves request and disconnects automatically after final reply.'}
+                  </div>
                 </div>
-              </div>
-            </li>
-          </ol>
+              </li>
+            </ol>
 
-          {errorNotice && (
-            <p className="text-xs font-medium text-[#FF3B30]" role="alert">
-              {errorNotice}
-            </p>
-          )}
-          {saveNotice && !errorNotice && (
-            <p className="text-xs font-medium text-[#248A3D]" aria-live="polite">
-              {saveNotice}
-            </p>
-          )}
+            {errorNotice && (
+              <p className="text-xs font-medium text-red-600" role="alert">
+                {errorNotice}
+              </p>
+            )}
+            {saveNotice && !errorNotice && (
+              <p className="text-xs font-medium text-emerald-700" aria-live="polite">
+                {saveNotice}
+              </p>
+            )}
 
-          <div className="pt-3 border-t border-black/[0.06] flex flex-col gap-2.5">
-            <button
-              type="button"
-              onClick={() => handleSave(true)}
-              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white font-semibold text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Play className="w-4 h-4" />
-              <span>Save & Test Voice Bot</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSave(false)}
-              className="w-full px-5 py-2.5 rounded-full bg-[#F5F5F7] hover:bg-[#E8E8ED] text-[#1D1D1F] font-medium text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Save Workflow Only
-            </button>
-          </div>
-        </aside>
+            <div className="pt-3 border-t border-slate-200 flex flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={() => handleSave(true)}
+                className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Play className="w-4 h-4" />
+                <span>Save & Test Voice Bot</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSave(false)}
+                className="w-full px-5 py-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-900 font-medium text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Save Workflow Only
+              </button>
+            </div>
+          </aside>
+        )}
       </div>
     </div>
   );

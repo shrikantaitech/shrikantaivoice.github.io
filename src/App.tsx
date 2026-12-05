@@ -1,108 +1,179 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AudioWaveform,
+  BarChart3,
+  Bot,
+  Megaphone,
+  Menu,
+  Phone,
+  PhoneCall,
+  Plug,
+  Plus,
+  X,
+} from 'lucide-react';
 import {
   buildClinicConfigForIndustry,
+  getEffectiveWorkflow,
   getPresetMeta,
 } from './shared/industryWorkflows.ts';
 import type {
   AnalyticsSnapshot,
   AuthUser,
+  CallTranscriptTurn,
   ClinicConfig,
   FrontDeskTicket,
   IndustryId,
   TelemetryLogEntry,
 } from './shared/types.ts';
-import { AuthModal } from './components/AuthModal.tsx';
-import { VoiceStudio } from './components/VoiceStudio.tsx';
+import { AgentsHub } from './components/AgentsHub.tsx';
 import { AnalyticsConsole } from './components/AnalyticsConsole.tsx';
-import { RoiWhiteLabel } from './components/RoiWhiteLabel.tsx';
-import { WorkflowBuilder } from './components/WorkflowBuilder.tsx';
+import { AuthModal } from './components/AuthModal.tsx';
+import { CampaignsPanel } from './components/CampaignsPanel.tsx';
+import { IntegrationsPanel } from './components/IntegrationsPanel.tsx';
+import { PhoneChannelsPanel } from './components/PhoneChannelsPanel.tsx';
+import { VoiceStudio } from './components/VoiceStudio.tsx';
 
-type WorkspaceTab = 'voice' | 'workflow' | 'analytics' | 'roi';
+type PlatformSection =
+  | 'agents'
+  | 'call_studio'
+  | 'call_logs'
+  | 'campaigns'
+  | 'phone_numbers'
+  | 'integrations';
 
-const STORAGE_KEY = 'aditi_industry_configs_v1';
+const AGENTS_STORAGE_KEY = 'omnidim_agents_v1';
+const LEGACY_INDUSTRY_STORAGE_KEY = 'aditi_industry_configs_v1';
+const ACTIVE_AGENT_STORAGE_KEY = 'omnidim_active_agent_v1';
 
-function loadSavedIndustryConfigs(): Partial<Record<IndustryId, ClinicConfig>> {
-  if (typeof window === 'undefined') return {};
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Partial<Record<IndustryId, ClinicConfig>>;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
+const NAV_ITEMS: Array<{
+  id: PlatformSection;
+  label: string;
+  icon: typeof Bot;
+}> = [
+  { id: 'agents', label: 'Agents Studio', icon: Bot },
+  { id: 'call_studio', label: 'Call Studio', icon: PhoneCall },
+  { id: 'call_logs', label: 'Call Logs', icon: BarChart3 },
+  { id: 'campaigns', label: 'Campaigns', icon: Megaphone },
+  { id: 'phone_numbers', label: 'Phone Numbers', icon: Phone },
+  { id: 'integrations', label: 'Integrations & API', icon: Plug },
+];
 
-function saveIndustryConfigs(map: Partial<Record<IndustryId, ClinicConfig>>) {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // Ignore storage errors
-  }
-}
+const SECTION_TITLES: Record<PlatformSection, string> = {
+  agents: 'Agents Studio',
+  call_studio: 'Call Studio',
+  call_logs: 'Call Logs & Analytics',
+  campaigns: 'Bulk Campaigns',
+  phone_numbers: 'Phone Numbers & Channels',
+  integrations: 'Integrations & API',
+};
 
-function getInitialIndustryConfigs(): {
-  activeIndustry: IndustryId;
-  configs: Record<IndustryId, ClinicConfig>;
+function loadInitialAgentsState(): {
+  agents: ClinicConfig[];
+  activeAgentId: string;
 } {
-  const saved = loadSavedIndustryConfigs();
-  const configs: Record<IndustryId, ClinicConfig> = {
-    dental: saved.dental?.workflow ? saved.dental : buildClinicConfigForIndustry('dental'),
-    dermatologist: saved.dermatologist?.workflow
-      ? saved.dermatologist
-      : buildClinicConfigForIndustry('dermatologist'),
-    ngo: saved.ngo?.workflow ? saved.ngo : buildClinicConfigForIndustry('ngo'),
-  };
+  let baseAgents: ClinicConfig[] = [
+    buildClinicConfigForIndustry('dental'),
+    buildClinicConfigForIndustry('dermatologist'),
+    buildClinicConfigForIndustry('ngo'),
+  ];
 
-  let activeIndustry: IndustryId = 'dental';
   if (typeof window !== 'undefined') {
     try {
-      const savedActive = window.localStorage.getItem('aditi_active_industry_v1');
-      if (savedActive === 'dental' || savedActive === 'dermatologist' || savedActive === 'ngo') {
-        activeIndustry = savedActive;
+      const savedListRaw = window.localStorage.getItem(AGENTS_STORAGE_KEY);
+      if (savedListRaw) {
+        const parsed = JSON.parse(savedListRaw) as ClinicConfig[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          baseAgents = parsed.map((ag) => ({
+            ...buildClinicConfigForIndustry(ag.industry ?? 'dental', ag, ag.workflow),
+            ...ag,
+            agentId: ag.agentId || ag.clinicId,
+          }));
+        }
+      } else {
+        const legacyRaw = window.localStorage.getItem(LEGACY_INDUSTRY_STORAGE_KEY);
+        if (legacyRaw) {
+          const legacy = JSON.parse(legacyRaw) as Partial<Record<IndustryId, ClinicConfig>>;
+          baseAgents = (['dental', 'dermatologist', 'ngo'] as const).map((ind) => {
+            const item = legacy?.[ind];
+            return item?.workflow
+              ? buildClinicConfigForIndustry(ind, { ...item, agentId: `agent-${ind}-default` }, item.workflow)
+              : buildClinicConfigForIndustry(ind);
+          });
+        }
+      }
+    } catch {
+      // Fallback cleanly to presets
+    }
+  }
+
+  let activeAgentId = baseAgents[0].agentId || baseAgents[0].clinicId;
+
+  if (typeof window !== 'undefined') {
+    try {
+      const savedActive = window.localStorage.getItem(ACTIVE_AGENT_STORAGE_KEY);
+      if (savedActive && baseAgents.some((a) => (a.agentId || a.clinicId) === savedActive)) {
+        activeAgentId = savedActive;
+      } else {
+        const legacyInd = window.localStorage.getItem('aditi_active_industry_v1');
+        if (legacyInd === 'dental' || legacyInd === 'dermatologist' || legacyInd === 'ngo') {
+          const match = baseAgents.find((a) => a.industry === legacyInd);
+          if (match) activeAgentId = match.agentId || match.clinicId;
+        }
       }
 
       const q = new URLSearchParams(window.location.search);
       const indParam = q.get('industry');
       if (indParam === 'dental' || indParam === 'dermatologist' || indParam === 'ngo') {
-        activeIndustry = indParam;
+        const match = baseAgents.find((a) => a.industry === indParam);
+        if (match) activeAgentId = match.agentId || match.clinicId;
       }
 
-      const target = { ...configs[activeIndustry] };
-      const clinicParam = q.get('clinic');
-      if (clinicParam) {
-        target.clinicName = clinicParam.slice(0, 50);
-        target.clinicId =
-          `${activeIndustry}-${target.clinicName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` ||
-          target.clinicId;
-      }
-      const feeParam = q.get('fee');
-      if (feeParam) target.consultFee = feeParam.slice(0, 24);
-      const addrParam = q.get('addr');
-      if (addrParam) target.address = addrParam.slice(0, 60);
-      const openParam = Number(q.get('open'));
-      if (openParam >= 5 && openParam <= 22) target.openHour = openParam;
-      const closeParam = Number(q.get('close'));
-      if (closeParam >= 6 && closeParam <= 23 && closeParam > target.openHour) {
-        target.closeHour = closeParam;
-      }
-      const waParam = q.get('wa');
-      if (waParam) {
-        let digits = waParam.replace(/\D/g, '');
-        if (digits.length === 10) digits = `91${digits}`;
-        if (/^91[6-9]\d{9}$/.test(digits)) {
-          target.clinicWhatsApp = digits;
-          target.clinicPhone = `+91 ${digits.slice(2, 7)} ${digits.slice(7)}`;
+      const idx = baseAgents.findIndex((a) => (a.agentId || a.clinicId) === activeAgentId);
+      if (idx >= 0) {
+        const target = { ...baseAgents[idx] };
+        const clinicParam = q.get('clinic');
+        if (clinicParam) {
+          target.clinicName = clinicParam.slice(0, 50);
+          target.clinicId =
+            `${target.industry ?? 'dental'}-${target.clinicName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` ||
+            target.clinicId;
         }
+        const feeParam = q.get('fee');
+        if (feeParam) target.consultFee = feeParam.slice(0, 24);
+        const addrParam = q.get('addr');
+        if (addrParam) target.address = addrParam.slice(0, 60);
+        const openParam = Number(q.get('open'));
+        if (openParam >= 5 && openParam <= 22) target.openHour = openParam;
+        const closeParam = Number(q.get('close'));
+        if (closeParam >= 6 && closeParam <= 23 && closeParam > target.openHour) {
+          target.closeHour = closeParam;
+        }
+        const waParam = q.get('wa');
+        if (waParam) {
+          let digits = waParam.replace(/\D/g, '');
+          if (digits.length === 10) digits = `91${digits}`;
+          if (/^91[6-9]\d{9}$/.test(digits)) {
+            target.clinicWhatsApp = digits;
+            target.clinicPhone = `+91 ${digits.slice(2, 7)} ${digits.slice(7)}`;
+          }
+        }
+        baseAgents[idx] = target;
       }
-      configs[activeIndustry] = target;
     } catch {
       // Ignore malformed query string
     }
   }
 
-  return { activeIndustry, configs };
+  return { agents: baseAgents, activeAgentId };
+}
+
+function saveAgents(list: ClinicConfig[]) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(AGENTS_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 const EMPTY_ANALYTICS: AnalyticsSnapshot = {
@@ -121,16 +192,33 @@ const EMPTY_ANALYTICS: AnalyticsSnapshot = {
 };
 
 export default function App() {
-  const [initialState] = useState(getInitialIndustryConfigs);
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('voice');
-  const [activeIndustry, setActiveIndustry] = useState<IndustryId>(initialState.activeIndustry);
-  const [industryConfigs, setIndustryConfigs] =
-    useState<Record<IndustryId, ClinicConfig>>(initialState.configs);
-  const clinic = industryConfigs[activeIndustry];
+  const [initialState] = useState(loadInitialAgentsState);
+  const [section, setSection] = useState<PlatformSection>('agents');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [createAgentOpen, setCreateAgentOpen] = useState(false);
+
+  const [agents, setAgents] = useState<ClinicConfig[]>(initialState.agents);
+  const [activeAgentId, setActiveAgentId] = useState<string>(initialState.activeAgentId);
+
+  const clinic = useMemo(
+    () => agents.find((a) => (a.agentId || a.clinicId) === activeAgentId) ?? agents[0],
+    [agents, activeAgentId],
+  );
+
+  const [vadThreshold, setVadThreshold] = useState<number>(() => {
+    if (typeof window === 'undefined') return 0.005;
+    try {
+      const saved = Number(window.localStorage.getItem('aditi_vad_threshold'));
+      return Number.isFinite(saved) && saved >= 0.002 && saved <= 0.028 ? saved : 0.005;
+    } catch {
+      return 0.005;
+    }
+  });
 
   const [analytics, setAnalytics] = useState<AnalyticsSnapshot>(EMPTY_ANALYTICS);
   const [tickets, setTickets] = useState<FrontDeskTicket[]>([]);
   const [logs, setLogs] = useState<TelemetryLogEntry[]>([]);
+  const [transcriptsBySession, setTranscriptsBySession] = useState<Record<string, CallTranscriptTurn[]>>({});
 
   // In-memory JWT session
   const [accessToken, setAccessToken] = useState<string | null>(null);
@@ -142,45 +230,109 @@ export default function App() {
 
   const apiBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') || '';
 
-  const handleSelectIndustry = useCallback((industry: IndustryId) => {
-    setActiveIndustry(industry);
+  const handleSelectAgent = useCallback((agentId: string) => {
+    setActiveAgentId(agentId);
     try {
-      window.localStorage.setItem('aditi_active_industry_v1', industry);
+      window.localStorage.setItem(ACTIVE_AGENT_STORAGE_KEY, agentId);
     } catch {
       // Ignore storage errors
     }
   }, []);
 
-  const handleSaveClinicConfig = useCallback((nextClinic: ClinicConfig) => {
-    const ind: IndustryId = nextClinic.industry ?? activeIndustry;
-    setIndustryConfigs((prev) => {
-      const updated = { ...prev, [ind]: { ...nextClinic, industry: ind } };
-      saveIndustryConfigs(updated);
-      return updated;
-    });
-    setActiveIndustry(ind);
-    try {
-      window.localStorage.setItem('aditi_active_industry_v1', ind);
-    } catch {
-      // Ignore storage errors
-    }
-  }, [activeIndustry]);
+  const handleSelectIndustry = useCallback(
+    (industry: IndustryId) => {
+      const match = agents.find((a) => (a.industry ?? 'dental') === industry);
+      if (match) {
+        handleSelectAgent(match.agentId || match.clinicId);
+      }
+    },
+    [agents, handleSelectAgent],
+  );
 
-  const handleResetIndustry = useCallback((industry: IndustryId): ClinicConfig => {
-    const fresh = buildClinicConfigForIndustry(industry);
-    setIndustryConfigs((prev) => {
-      const updated = { ...prev, [industry]: fresh };
-      saveIndustryConfigs(updated);
+  const handleSaveAgent = useCallback((nextAgent: ClinicConfig) => {
+    const id = nextAgent.agentId || nextAgent.clinicId;
+    setAgents((prev) => {
+      const exists = prev.some((a) => (a.agentId || a.clinicId) === id);
+      const updated = exists
+        ? prev.map((a) => ((a.agentId || a.clinicId) === id ? { ...nextAgent, agentId: id } : a))
+        : [{ ...nextAgent, agentId: id }, ...prev];
+      saveAgents(updated);
       return updated;
     });
-    return fresh;
+    handleSelectAgent(id);
+  }, [handleSelectAgent]);
+
+  const handleCreateAgent = useCallback((newAgent: ClinicConfig) => {
+    const id = newAgent.agentId || newAgent.clinicId;
+    setAgents((prev) => {
+      const updated = [{ ...newAgent, agentId: id }, ...prev];
+      saveAgents(updated);
+      return updated;
+    });
+    handleSelectAgent(id);
+  }, [handleSelectAgent]);
+
+  const handleDeleteAgent = useCallback(
+    (agentId: string) => {
+      setAgents((prev) => {
+        if (prev.length <= 1) return prev;
+        const updated = prev.filter((a) => (a.agentId || a.clinicId) !== agentId);
+        saveAgents(updated);
+        if (activeAgentId === agentId && updated[0]) {
+          handleSelectAgent(updated[0].agentId || updated[0].clinicId);
+        }
+        return updated;
+      });
+    },
+    [activeAgentId, handleSelectAgent],
+  );
+
+  const handleResetAgent = useCallback(
+    (agentId: string, industry: IndustryId): ClinicConfig => {
+      const fresh = buildClinicConfigForIndustry(industry, { agentId });
+      setAgents((prev) => {
+        const updated = prev.map((a) => ((a.agentId || a.clinicId) === agentId ? fresh : a));
+        saveAgents(updated);
+        return updated;
+      });
+      return fresh;
+    },
+    [],
+  );
+
+  const handleTranscriptUpdated = useCallback((sessionId: string, turns: CallTranscriptTurn[]) => {
+    setTranscriptsBySession((prev) => ({ ...prev, [sessionId]: turns }));
   }, []);
+
+  const handleTicketUpdated = useCallback(
+    (t: FrontDeskTicket) => {
+      setTickets((prev) => {
+        const exists = prev.some((item) => item.id === t.id);
+        const next = exists ? prev.map((item) => (item.id === t.id ? t : item)) : [t, ...prev];
+        if (!backendAvailable) {
+          setAnalytics((prevA) => ({
+            ...prevA,
+            totalSessions: next.length,
+            confirmedBookings: next.filter((x) => x.status === 'confirmed').length,
+            urgentEscalations: next.filter((x) => x.urgent).length,
+            languageBreakdown: {
+              en: next.filter((x) => x.language === 'en').length,
+              hi: next.filter((x) => x.language === 'hi').length,
+              mr: next.filter((x) => x.language === 'mr').length,
+            },
+          }));
+        }
+        return next;
+      });
+    },
+    [backendAvailable],
+  );
 
   useEffect(() => {
-    const agent = clinic.workflow?.agentName?.trim() || 'Aditi';
+    const agent = getEffectiveWorkflow(clinic).agentName?.trim() || 'Aditi';
     const preset = getPresetMeta(clinic.industry);
-    document.title = `${agent}, ${preset.name} AI receptionist for ${clinic.clinicName} | ShrikantAI Innovation`;
-  }, [clinic.clinicName, clinic.industry, clinic.workflow?.agentName]);
+    document.title = `${agent} · ${clinic.clinicName} (${preset.name}) — OmniDimension Voice AI Platform`;
+  }, [clinic]);
 
   useEffect(() => {
     const isStaticHost =
@@ -230,7 +382,6 @@ export default function App() {
     [accessToken, apiBase, backendAvailable],
   );
 
-  // Background real-time WebSocket stream when backend is active
   useEffect(() => {
     if (!backendAvailable) return;
     const wsOrigin = apiBase
@@ -293,156 +444,259 @@ export default function App() {
     setAuthUser(null);
   };
 
-  return (
-    <div className="min-h-screen bg-[#F5F5F7] text-[#1D1D1F]">
-      {/* Apple-Style Frosted 3-Zone Top Bar */}
-      <header className="sticky top-0 z-30 bg-[#F5F5F7]/85 backdrop-blur-xl border-b border-black/[0.08]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-wrap md:flex-nowrap items-center justify-between gap-x-4 md:gap-x-8">
-          <button
-            type="button"
-            onClick={() => setActiveTab('voice')}
-            className="order-1 h-12 md:h-14 flex items-center font-display text-[15px] sm:text-[17px] font-semibold tracking-[-0.02em] text-[#1D1D1F] whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            ShrikantAI Innovation
-          </button>
+  const activeAgentLabel = `${getEffectiveWorkflow(clinic).agentName || 'Aditi'} · ${clinic.clinicName}`;
 
-          <nav
-            className="order-3 md:order-2 w-full md:w-auto flex items-center justify-between md:justify-center gap-2 sm:gap-8 border-t border-black/[0.06] md:border-t-0 text-[13px] font-medium"
-            aria-label="Workspace navigation"
-          >
-            {(
-              [
-                { id: 'voice', label: 'Receptionist' },
-                { id: 'workflow', label: 'Workflow' },
-                { id: 'analytics', label: 'Requests' },
-                { id: 'roi', label: 'ROI & Branding' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`flex-1 md:flex-none text-center py-2.5 md:py-4 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
-                  activeTab === tab.id
-                    ? 'text-[#1D1D1F] font-semibold border-[#0071E3]'
-                    : 'text-[#6E6E73] hover:text-[#1D1D1F] border-transparent'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </nav>
+  const renderSidebarContent = () => (
+    <div className="flex flex-col h-full bg-white border-r border-slate-200">
+      {/* Brand Lockup */}
+      <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            setSection('agents');
+            setMobileNavOpen(false);
+          }}
+          className="flex items-center gap-2.5 text-left cursor-pointer"
+        >
+          <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white grid place-items-center shrink-0">
+            <AudioWaveform className="w-4 h-4" />
+          </div>
+          <div className="leading-tight">
+            <div className="font-display font-semibold text-sm text-slate-900 tracking-tight">
+              OmniDimension
+            </div>
+            <div className="text-[11px] text-slate-500">ShrikantAI Voice Cloud</div>
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileNavOpen(false)}
+          aria-label="Close navigation"
+          className="lg:hidden p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
 
-          <div className="order-2 md:order-3 h-12 md:h-14 flex items-center shrink-0">
-            {backendAvailable ? (
-              authUser ? (
-                <button
-                  type="button"
-                  onClick={handleSignOut}
-                  className="px-3.5 sm:px-4 py-1.5 rounded-full border border-black/15 bg-white text-xs font-medium text-[#1D1D1F] hover:bg-[#E8E8ED] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Sign Out
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setAuthModalOpen(true)}
-                  className="px-3.5 sm:px-4 py-1.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Staff Login
-                </button>
-              )
-            ) : (
-              <a
-                href={`https://wa.me/${clinic.clinicWhatsApp}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-3.5 sm:px-4 py-1.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0 inline-block"
-              >
-                WhatsApp Desk
-              </a>
-            )}
+      {/* Primary Navigation */}
+      <nav className="flex-1 p-3 space-y-1 overflow-y-auto" aria-label="Platform navigation">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = section === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setSection(item.id);
+                setMobileNavOpen(false);
+              }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                active
+                  ? 'bg-indigo-50 text-indigo-700 font-semibold'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              }`}
+            >
+              <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-indigo-600' : 'text-slate-400'}`} />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Active Workspace & Auth Footer */}
+      <div className="p-3 border-t border-slate-200 space-y-2.5 shrink-0 bg-slate-50/60">
+        <div className="rounded-lg bg-white border border-slate-200 p-2.5">
+          <div className="text-[11px] text-slate-500">Active Agent</div>
+          <div className="text-xs font-semibold text-slate-900 truncate mt-0.5">
+            {activeAgentLabel}
+          </div>
+          <div className="text-[11px] text-slate-500 font-mono mt-0.5 truncate">
+            {clinic.assignedNumber || '+91 20 7117 8420'}
           </div>
         </div>
-      </header>
 
-      {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-12">
-        {activeTab === 'voice' && (
-          <VoiceStudio
-            clinic={clinic}
-            backendAvailable={backendAvailable}
-            sarvamEnabled={sarvamEnabled}
-            apiBase={apiBase}
-            onSelectIndustry={handleSelectIndustry}
-            onOpenWorkflow={() => setActiveTab('workflow')}
-            onTicketUpdated={(t) => {
-              setTickets((prev) => {
-                const exists = prev.some((item) => item.id === t.id);
-                const next = exists ? prev.map((item) => (item.id === t.id ? t : item)) : [t, ...prev];
-                if (!backendAvailable) {
-                  setAnalytics((prevA) => ({
-                    ...prevA,
-                    totalSessions: next.length,
-                    confirmedBookings: next.filter((x) => x.status === 'confirmed').length,
-                    urgentEscalations: next.filter((x) => x.urgent).length,
-                    languageBreakdown: {
-                      en: next.filter((x) => x.language === 'en').length,
-                      hi: next.filter((x) => x.language === 'hi').length,
-                      mr: next.filter((x) => x.language === 'mr').length,
-                    },
-                  }));
-                }
-                return next;
-              });
-            }}
-          />
+        {backendAvailable ? (
+          authUser ? (
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-800 hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              Sign Out ({authUser.role === 'clinic_admin' ? 'Admin' : 'Staff'})
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="w-full px-3 py-2 rounded-lg bg-slate-900 hover:bg-black text-white text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+            >
+              Staff Login
+            </button>
+          )
+        ) : (
+          <a
+            href={`https://wa.me/${clinic.clinicWhatsApp}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="block w-full text-center px-3 py-2 rounded-lg bg-slate-900 hover:bg-black text-white text-xs font-medium transition-colors whitespace-nowrap"
+          >
+            WhatsApp Desk
+          </a>
         )}
+      </div>
+    </div>
+  );
 
-        {activeTab === 'workflow' && (
-          <WorkflowBuilder
-            clinic={clinic}
-            onSelectIndustry={handleSelectIndustry}
-            onSaveConfig={handleSaveClinicConfig}
-            onResetIndustry={handleResetIndustry}
-            onTestVoiceBot={() => setActiveTab('voice')}
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex">
+      {/* Desktop Persistent Sidebar */}
+      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
+        {renderSidebarContent()}
+      </aside>
+
+      {/* Mobile Slide-Over Sidebar */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setMobileNavOpen(false)}
+            aria-hidden="true"
           />
-        )}
+          <aside className="relative z-10 w-64 max-w-[80vw] h-full shadow-xl">
+            {renderSidebarContent()}
+          </aside>
+        </div>
+      )}
 
-        {activeTab === 'analytics' && (
-          <AnalyticsConsole
-            analytics={analytics}
-            tickets={tickets}
-            logs={logs}
-            accessToken={accessToken}
-            onRequestAuth={() => setAuthModalOpen(true)}
-            onRefreshTickets={refreshTickets}
-          />
-        )}
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Sticky Top Breadcrumb Bar */}
+        <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open navigation menu"
+              className="lg:hidden p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-2 text-xs text-slate-500 min-w-0">
+              <span className="font-semibold text-slate-900 hidden sm:inline">OmniDimension</span>
+              <span className="hidden sm:inline">/</span>
+              <span className="font-medium text-slate-800 whitespace-nowrap">{SECTION_TITLES[section]}</span>
+              <span className="hidden md:inline">/</span>
+              <span className="hidden md:inline truncate text-slate-500">{activeAgentLabel}</span>
+            </div>
+          </div>
 
-        {activeTab === 'roi' && (
-          <RoiWhiteLabel
-            clinic={clinic}
-            onUpdateClinic={handleSaveClinicConfig}
-            onSwitchToVoice={() => setActiveTab('voice')}
-          />
-        )}
-      </main>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSection('agents');
+                setCreateAgentOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Create Agent</span>
+            </button>
+            {section !== 'call_studio' && (
+              <button
+                type="button"
+                onClick={() => setSection('call_studio')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <PhoneCall className="w-3.5 h-3.5" />
+                <span>Launch Test Call</span>
+              </button>
+            )}
+          </div>
+        </header>
 
-      {/* Quiet Apple-Style Footer */}
-      <footer className="max-w-7xl mx-auto px-4 sm:px-6 py-8 border-t border-black/[0.08] text-xs text-[#6E6E73] flex flex-col sm:flex-row justify-between gap-4">
-        <span>ShrikantAI Innovation · Aditi AI Receptionist</span>
-        <a
-          href={`https://wa.me/917066100748?text=${encodeURIComponent(
-            `Hello ShrikantAI Innovation, I would like to set up Aditi for ${clinic.clinicName} (${getPresetMeta(clinic.industry).name}).`,
-          )}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-[#0071E3] font-medium hover:underline whitespace-nowrap"
-        >
-          Get Aditi for my organization
-        </a>
-      </footer>
+        {/* Active Workspace Canvas */}
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+          {section === 'agents' && (
+            <AgentsHub
+              agents={agents}
+              activeAgentId={clinic.agentId || clinic.clinicId}
+              analytics={analytics}
+              backendAvailable={backendAvailable}
+              sarvamEnabled={sarvamEnabled}
+              apiBase={apiBase}
+              vadThreshold={vadThreshold}
+              onVadThresholdChange={setVadThreshold}
+              onSelectAgent={handleSelectAgent}
+              onSaveAgent={handleSaveAgent}
+              onCreateAgent={handleCreateAgent}
+              onDeleteAgent={handleDeleteAgent}
+              onResetAgent={handleResetAgent}
+              onOpenFullCallStudio={() => setSection('call_studio')}
+              onTicketUpdated={handleTicketUpdated}
+              onTranscriptUpdated={handleTranscriptUpdated}
+              createModalOpen={createAgentOpen}
+              onSetCreateModalOpen={setCreateAgentOpen}
+            />
+          )}
+
+          {section === 'call_studio' && (
+            <VoiceStudio
+              clinic={clinic}
+              backendAvailable={backendAvailable}
+              sarvamEnabled={sarvamEnabled}
+              apiBase={apiBase}
+              vadThreshold={vadThreshold}
+              onVadThresholdChange={setVadThreshold}
+              onSelectIndustry={handleSelectIndustry}
+              onOpenWorkflow={() => setSection('agents')}
+              onTicketUpdated={handleTicketUpdated}
+              onTranscriptUpdated={handleTranscriptUpdated}
+            />
+          )}
+
+          {section === 'call_logs' && (
+            <AnalyticsConsole
+              analytics={analytics}
+              tickets={tickets}
+              logs={logs}
+              transcriptsBySession={transcriptsBySession}
+              accessToken={accessToken}
+              onRequestAuth={() => setAuthModalOpen(true)}
+              onRefreshTickets={refreshTickets}
+            />
+          )}
+
+          {section === 'campaigns' && (
+            <CampaignsPanel
+              agents={agents}
+              onLaunchVoiceTestForAgent={(agentId) => {
+                handleSelectAgent(agentId);
+                setSection('call_studio');
+              }}
+            />
+          )}
+
+          {section === 'phone_numbers' && (
+            <PhoneChannelsPanel
+              agents={agents}
+              activeAgent={clinic}
+              onSaveAgent={handleSaveAgent}
+            />
+          )}
+
+          {section === 'integrations' && (
+            <IntegrationsPanel
+              clinic={clinic}
+              backendAvailable={backendAvailable}
+              apiBase={apiBase}
+              onUpdateClinic={handleSaveAgent}
+              onSwitchToVoice={() => setSection('call_studio')}
+            />
+          )}
+        </main>
+      </div>
 
       <AuthModal
         open={authModalOpen}

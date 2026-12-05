@@ -57,13 +57,20 @@ export async function streamSarvamTts(
   text: string,
   lang: LanguageCode,
   onPcm24kChunk: (base64Pcm24k: string) => void,
+  speakerOverride?: string,
 ): Promise<void> {
   const apiKey = process.env.SARVAM_API_KEY?.trim();
   if (!apiKey) {
     throw new Error('SARVAM_API_KEY is not configured.');
   }
 
-  const { languageCode, speaker } = mapLangToSarvam(lang);
+  const mapped = mapLangToSarvam(lang);
+  const allowedSpeakers = ['priya', 'neha', 'rohan', 'anushka', 'abhilash'];
+  const speaker =
+    speakerOverride && allowedSpeakers.includes(speakerOverride.toLowerCase())
+      ? speakerOverride.toLowerCase()
+      : mapped.speaker;
+  const languageCode = mapped.languageCode;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 14_000);
 

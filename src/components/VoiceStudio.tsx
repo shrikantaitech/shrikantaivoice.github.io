@@ -20,6 +20,7 @@ import {
   getPresetMeta,
 } from '../shared/industryWorkflows.ts';
 import type {
+  CallTranscriptTurn,
   ClinicConfig,
   FrontDeskTicket,
   IndustryId,
@@ -37,15 +38,20 @@ interface VoiceStudioProps {
   backendAvailable: boolean;
   sarvamEnabled?: boolean;
   apiBase: string;
+  compact?: boolean;
+  vadThreshold?: number;
+  onVadThresholdChange?: (value: number) => void;
   onSelectIndustry?: (industry: IndustryId) => void;
   onOpenWorkflow?: () => void;
   onTicketUpdated?: (ticket: FrontDeskTicket) => void;
+  onTranscriptUpdated?: (sessionId: string, turns: CallTranscriptTurn[]) => void;
 }
 
 interface TranscriptItem {
   id: string;
   who: 'agent' | 'user';
   text: string;
+  timestamp?: string;
 }
 
 const LANG_COPY: Record<
@@ -94,9 +100,13 @@ export function VoiceStudio({
   backendAvailable,
   sarvamEnabled = false,
   apiBase,
+  compact = false,
+  vadThreshold: controlledVad,
+  onVadThresholdChange,
   onSelectIndustry,
   onOpenWorkflow,
   onTicketUpdated,
+  onTranscriptUpdated,
 }: VoiceStudioProps) {
   const activeIndustry: IndustryId = clinic.industry ?? 'dental';
   const preset = getPresetMeta(activeIndustry);
@@ -120,7 +130,7 @@ export function VoiceStudio({
   const [copiedSummary, setCopiedSummary] = useState(false);
 
   const DEFAULT_VAD_THRESHOLD = 0.005;
-  const [vadThreshold, setVadThreshold] = useState<number>(() => {
+  const [internalVadThreshold, setInternalVadThreshold] = useState<number>(() => {
     if (typeof window === 'undefined') return DEFAULT_VAD_THRESHOLD;
     try {
       const saved = Number(window.localStorage.getItem('aditi_vad_threshold'));
@@ -131,6 +141,14 @@ export function VoiceStudio({
       return DEFAULT_VAD_THRESHOLD;
     }
   });
+  const vadThreshold = controlledVad ?? internalVadThreshold;
+  const setVadThreshold = useCallback(
+    (nextVal: number) => {
+      setInternalVadThreshold(nextVal);
+      onVadThresholdChange?.(nextVal);
+    },
+    [onVadThresholdChange],
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [ticket, setTicket] = useState<{
@@ -319,36 +337,51 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
     capturerRef.current?.setVadThreshold(vadThreshold);
   }, [vadThreshold]);
 
-  const appendLog = useCallback((who: 'agent' | 'user', text: string, mergeIfSameTurn = false) => {
-    const clean = text.trim();
-    if (!clean) return;
-    if (mergeIfSameTurn) {
-      setCaption((prev) =>
-        prev && prev.who === who
-          ? { who, text: `${prev.text}${prev.text.endsWith(' ') || clean.startsWith(' ') ? '' : ' '}${clean}` }
-          : { who, text: clean },
-      );
-      setTranscript((prev) => {
-        const last = prev[prev.length - 1];
-        if (last && last.who === who) {
-          const joined = `${last.text}${last.text.endsWith(' ') || clean.startsWith(' ') ? '' : ' '}${clean}`;
-          return [...prev.slice(0, -1), { ...last, text: joined }];
+  const appendLog = useCallback(
+    (who: 'agent' | 'user', text: string, mergeIfSameTurn = false) => {
+      const clean = text.trim();
+      if (!clean) return;
+      const nowIso = new Date().toISOString();
+      if (mergeIfSameTurn) {
+        setCaption((prev) =>
+          prev && prev.who === who
+            ? { who, text: `${prev.text}${prev.text.endsWith(' ') || clean.startsWith(' ') ? '' : ' '}${clean}` }
+            : { who, text: clean },
+        );
+        setTranscript((prev) => {
+          const last = prev[prev.length - 1];
+          const next =
+            last && last.who === who
+              ? [
+                  ...prev.slice(0, -1),
+                  {
+                    ...last,
+                    text: `${last.text}${last.text.endsWith(' ') || clean.startsWith(' ') ? '' : ' '}${clean}`,
+                  },
+                ]
+              : [...prev, { id: `${Date.now()}-${Math.random()}`, who, text: clean, timestamp: nowIso }];
+          if (sessionIdRef.current) onTranscriptUpdated?.(sessionIdRef.current, next);
+          return next;
+        });
+        const lastHist = historyRef.current[historyRef.current.length - 1];
+        const expectedRole = who === 'agent' ? 'model' : 'user';
+        if (lastHist && lastHist.role === expectedRole) {
+          lastHist.text = `${lastHist.text} ${clean}`.trim();
+        } else {
+          historyRef.current.push({ role: expectedRole, text: clean });
         }
-        return [...prev, { id: `${Date.now()}-${Math.random()}`, who, text: clean }];
-      });
-      const lastHist = historyRef.current[historyRef.current.length - 1];
-      const expectedRole = who === 'agent' ? 'model' : 'user';
-      if (lastHist && lastHist.role === expectedRole) {
-        lastHist.text = `${lastHist.text} ${clean}`.trim();
-      } else {
-        historyRef.current.push({ role: expectedRole, text: clean });
+        return;
       }
-      return;
-    }
-    setCaption({ who, text: clean });
-    setTranscript((prev) => [...prev, { id: `${Date.now()}-${Math.random()}`, who, text: clean }]);
-    historyRef.current.push({ role: who === 'agent' ? 'model' : 'user', text: clean });
-  }, []);
+      setCaption({ who, text: clean });
+      setTranscript((prev) => {
+        const next = [...prev, { id: `${Date.now()}-${Math.random()}`, who, text: clean, timestamp: nowIso }];
+        if (sessionIdRef.current) onTranscriptUpdated?.(sessionIdRef.current, next);
+        return next;
+      });
+      historyRef.current.push({ role: who === 'agent' ? 'model' : 'user', text: clean });
+    },
+    [onTranscriptUpdated],
+  );
 
   const stopBrowserListening = useCallback(() => {
     if (listenRetryTimerRef.current !== null) {
@@ -811,7 +844,7 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       ttsAbortRef.current?.abort();
       ttsAbortRef.current = null;
 
-      if (!backendAvailable || !soundOnRef.current) {
+      if (!backendAvailable || !soundOnRef.current || clinic.voiceProvider === 'browser') {
         speakBrowserTts(text, autoListenAfter);
         return;
       }
@@ -854,7 +887,12 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
           const res = await fetch(`${apiBase}/api/voice/tts`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text, lang: langRef.current }),
+            body: JSON.stringify({
+              text,
+              lang: langRef.current,
+              voiceProvider: clinic.voiceProvider,
+              ttsSpeaker: clinic.ttsSpeaker,
+            }),
             signal: controller.signal,
           });
           if (!res.ok || !res.body) {
@@ -1337,81 +1375,75 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
       : getLocalizedDefaultChips(currentWorkflowStepObj, activeIndustry, lang);
 
   return (
-    <div className="space-y-6 sm:space-y-10">
-      {/* Apple-Style Minimal Hero + 3-Industry Switcher */}
-      <div className="pb-1 sm:pb-2 flex flex-col gap-4">
-        <div>
-          <p className="text-xs sm:text-sm font-medium text-[#0071E3] mb-1.5 sm:mb-2">
-            {preset.name} · {clinic.clinicName} · {clinic.address} · {clinic.consultFee}
-          </p>
-          <h1 className="text-[28px] sm:text-5xl font-semibold tracking-[-0.03em] text-[#1D1D1F] [text-wrap:balance] leading-[1.08] max-w-3xl">
-            {preset.heroTitle}
-          </h1>
-          <p className="text-[#6E6E73] mt-2.5 sm:mt-3 text-[15px] sm:text-xl font-normal leading-relaxed max-w-2xl">
-            {preset.heroSubtitle}
-          </p>
-          <div className="flex flex-wrap gap-x-4 sm:gap-x-5 gap-y-1.5 mt-3 sm:mt-4 text-xs sm:text-sm text-[#6E6E73]">
-            <span>Marathi, Hindi & English</span>
-            <span className="text-[#AEAEB2]" aria-hidden="true">·</span>
-            <span>{preset.safetySummary}</span>
-            <span className="text-[#AEAEB2]" aria-hidden="true">·</span>
-            <span>{activeWorkflowSteps.length} custom flow steps active</span>
+    <div className={compact ? 'space-y-4' : 'space-y-6'}>
+      {!compact && (
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white border border-slate-200 rounded-xl p-5">
+          <div>
+            <div className="text-xs font-medium text-indigo-600">
+              {preset.name} · {clinic.clinicName} · {clinic.address} · {clinic.consultFee}
+            </div>
+            <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 mt-1">
+              Live Voice Test Studio
+            </h1>
+            <p className="text-sm text-slate-500 mt-1">
+              Test {agentName} over real-time mic or typed turns in English, Hindi, and Puneri Marathi.
+            </p>
           </div>
+
+          {(onSelectIndustry || onOpenWorkflow) && (
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {onSelectIndustry && (
+                <div
+                  className="inline-flex items-center p-1 rounded-lg bg-slate-100 border border-slate-200"
+                  role="tablist"
+                  aria-label="Choose industry workflow"
+                >
+                  {(['dental', 'dermatologist', 'ngo'] as const).map((ind) => {
+                    const selected = activeIndustry === ind;
+                    return (
+                      <button
+                        key={ind}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => {
+                          if (callActive) stopCall();
+                          onSelectIndustry(ind);
+                        }}
+                        className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          selected
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {INDUSTRY_PRESETS[ind].name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {onOpenWorkflow && (
+                <button
+                  type="button"
+                  onClick={onOpenWorkflow}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Workflow className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Edit Studio</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
-
-        {(onSelectIndustry || onOpenWorkflow) && (
-          <div className="flex flex-wrap items-center gap-3 pt-1">
-            {onSelectIndustry && (
-              <div
-                className="inline-flex items-center p-1 rounded-xl bg-black/[0.05] border border-black/[0.05]"
-                role="tablist"
-                aria-label="Choose industry workflow"
-              >
-                {(['dental', 'dermatologist', 'ngo'] as const).map((ind) => {
-                  const selected = activeIndustry === ind;
-                  return (
-                    <button
-                      key={ind}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      onClick={() => {
-                        if (callActive) stopCall();
-                        onSelectIndustry(ind);
-                      }}
-                      className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                        selected
-                          ? 'bg-white text-[#1D1D1F] shadow-[0_1px_4px_rgba(0,0,0,0.08)]'
-                          : 'text-[#6E6E73] hover:text-[#1D1D1F]'
-                      }`}
-                    >
-                      {INDUSTRY_PRESETS[ind].name}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {onOpenWorkflow && (
-              <button
-                type="button"
-                onClick={onOpenWorkflow}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-black/[0.08] hover:bg-[#E8E8ED] text-xs font-medium text-[#1D1D1F] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Workflow className="w-3.5 h-3.5 text-[#0071E3]" />
-                <span>Customize workflow</span>
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Main 2-column Voice Device + Front Desk Ticket */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-stretch">
-        {/* Left: Siri / FaceTime Inspired Voice Console */}
+      <div className={compact ? 'space-y-4' : 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch'}>
+        {/* Left: Live Voice Test Simulator */}
         <section
-          aria-label="Talk to Aditi"
-          className="lg:col-span-7 rounded-[24px] sm:rounded-[28px] bg-white border border-black/[0.06] shadow-[0_12px_36px_rgba(0,0,0,0.04)] p-5 sm:p-8 flex flex-col justify-between"
+          aria-label="Talk to Voice Agent"
+          className={`${compact ? '' : 'lg:col-span-7'} rounded-xl bg-white border border-slate-200 p-5 sm:p-6 flex flex-col justify-between`}
         >
           <div>
             {/* Device top bar */}
@@ -1645,10 +1677,10 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
           </div>
         </section>
 
-        {/* Right: Apple Health / Wallet Inspired Front Desk Ticket */}
+        {/* Right: Extracted Variables / Front Desk Ticket */}
         <aside
           aria-label="Front desk ticket"
-          className="lg:col-span-5 rounded-[24px] sm:rounded-[28px] bg-[#FBFBFD] text-[#1D1D1F] p-5 sm:p-8 flex flex-col justify-between border border-black/[0.06] shadow-[0_12px_36px_rgba(0,0,0,0.04)]"
+          className={`${compact ? '' : 'lg:col-span-5'} rounded-xl bg-white text-slate-900 p-5 sm:p-6 flex flex-col justify-between border border-slate-200`}
         >
           <div>
             <div className="flex items-start justify-between gap-3 pb-4 border-b border-black/[0.06]">

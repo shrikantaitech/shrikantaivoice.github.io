@@ -43,8 +43,12 @@ export interface IndustryWorkflowConfig {
   steps: WorkflowStepConfig[];
 }
 
+export type VoiceProviderId = 'sarvam-bulbul-v3' | 'gemini-kore' | 'browser';
+export type SarvamSpeakerId = 'priya' | 'neha' | 'rohan';
+
 export interface ClinicConfig {
   clinicId: string;
+  agentId?: string;
   clinicName: string;
   clinicWhatsApp: string;
   clinicPhone: string;
@@ -55,6 +59,59 @@ export interface ClinicConfig {
   industry?: IndustryId;
   workflow?: IndustryWorkflowConfig;
   leadWebhookUrl?: string;
+  customSystemPrompt?: string;
+  knowledgeNotes?: string;
+  voiceProvider?: VoiceProviderId;
+  ttsSpeaker?: SarvamSpeakerId;
+  llmModel?: string;
+  assignedNumber?: string;
+  channels?: {
+    webWidget?: boolean;
+    whatsapp?: boolean;
+    inboundPhone?: boolean;
+    outboundCampaign?: boolean;
+  };
+  agentStatus?: 'live' | 'draft';
+  updatedAt?: string;
+}
+
+export interface CallTranscriptTurn {
+  id: string;
+  who: 'agent' | 'user';
+  text: string;
+  timestamp?: string;
+}
+
+export interface CampaignContact {
+  id: string;
+  name: string;
+  phone: string;
+  language: LanguageCode;
+  note: string;
+  status: 'queued' | 'calling' | 'completed' | 'scheduled';
+  outcome?: string;
+}
+
+export interface BulkCampaign {
+  id: string;
+  name: string;
+  agentId: string;
+  agentName: string;
+  industry: IndustryId;
+  status: 'draft' | 'running' | 'completed';
+  createdAt: string;
+  contacts: CampaignContact[];
+}
+
+export interface VirtualPhoneNumber {
+  id: string;
+  number: string;
+  region: string;
+  provider: string;
+  assignedAgentId: string;
+  inboundEnabled: boolean;
+  outboundEnabled: boolean;
+  whatsappLinked: boolean;
 }
 
 export interface PreferredSlot {

@@ -426,8 +426,44 @@ export function runStaticClinicTurn(params: {
       userText,
     );
 
+  const matchKnowledgeNote = (): string | null => {
+    const notes = clinic.knowledgeNotes?.trim();
+    if (!notes) return null;
+    const isQuestion =
+      /(\?|\bwhat\b|\bhow\b|\bwhen\b|\bwhere\b|\bwhich\b|\bcan\b|\bdo you\b|\bis there\b|काय|किती|कधी|कुठे|आहे का|होतं का|क्या|कितना|कब|कहाँ|है क्या)/i.test(
+        userText,
+      );
+    if (!isQuestion && (activeStepObj?.kind === 'reason' || activeStepObj?.kind === 'custom' || activeStepObj?.kind === 'name')) {
+      return null;
+    }
+    const tokens = norm
+      .split(/[^a-z0-9\u0900-\u097f]+/)
+      .filter((w) => w.length >= 4 && !['what', 'when', 'where', 'which', 'have', 'does', 'your', 'about', 'with'].includes(w));
+    if (tokens.length === 0) return null;
+    const lines = notes
+      .split(/\n+/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 6);
+    let bestLine = '';
+    let bestHits = 0;
+    for (const line of lines) {
+      const lower = line.toLowerCase();
+      let hits = 0;
+      for (const tok of tokens) {
+        if (lower.includes(tok)) hits += 1;
+      }
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestLine = line;
+      }
+    }
+    return bestHits >= 1 ? bestLine.slice(0, 220) : null;
+  };
+
   const answerFaqIfAny = (): string | null => {
     if (activeStepObj?.kind === 'phone' && /\d{6,}/.test(norm)) return null;
+    const kbAnswer = matchKnowledgeNote();
+    if (kbAnswer) return kbAnswer;
     if (FAQ_HOURS.test(userText)) return copyFor(activeLang).faqHours;
     if (FAQ_FEE.test(userText)) return copyFor(activeLang).faqFee;
     if (FAQ_ADDR.test(userText)) return copyFor(activeLang).faqAddr;
