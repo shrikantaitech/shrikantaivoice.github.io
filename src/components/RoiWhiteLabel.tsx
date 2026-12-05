@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import type { ClinicConfig } from '../shared/types.ts';
 
@@ -25,6 +25,15 @@ export function RoiWhiteLabel({ clinic, onUpdateClinic, onSwitchToVoice }: RoiWh
   const [closeHour, setCloseHour] = useState(clinic.closeHour);
   const [message, setMessage] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
+
+  useEffect(() => {
+    setName(clinic.clinicName);
+    setWaDigits(clinic.clinicWhatsApp.replace(/^91/, ''));
+    setFee(clinic.consultFee);
+    setAddress(clinic.address);
+    setOpenHour(clinic.openHour);
+    setCloseHour(clinic.closeHour);
+  }, [clinic]);
 
   const monthlyMissed = Math.round(
     missedPerDay * workingDays * (newPatientPct / 100) * (bookingPct / 100) * visitValue,
@@ -57,6 +66,9 @@ export function RoiWhiteLabel({ clinic, onUpdateClinic, onSwitchToVoice }: RoiWh
       address: address.trim().slice(0, 60),
       openHour,
       closeHour,
+      industry: clinic.industry,
+      workflow: clinic.workflow,
+      leadWebhookUrl: clinic.leadWebhookUrl,
     };
   };
 
@@ -73,6 +85,7 @@ export function RoiWhiteLabel({ clinic, onUpdateClinic, onSwitchToVoice }: RoiWh
     if (!next) return;
     onUpdateClinic(next);
     const params = new URLSearchParams({
+      industry: next.industry ?? 'dental',
       clinic: next.clinicName,
       wa: next.clinicWhatsApp.slice(2),
       fee: next.consultFee,

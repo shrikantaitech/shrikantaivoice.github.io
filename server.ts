@@ -5,7 +5,22 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
-import type { AuthUser, ClinicConfig, LanguageCode, ReceptionistStep } from './src/shared/types.ts';
+import {
+  findNextPendingStep,
+  getActiveWorkflowSteps,
+  getEffectiveWorkflow,
+  getPresetMeta,
+} from './src/shared/industryWorkflows.ts';
+import type {
+  AuthUser,
+  ClinicConfig,
+  IndustryId,
+  IndustryWorkflowConfig,
+  LanguageCode,
+  ReceptionistStep,
+  WorkflowStepConfig,
+  WorkflowStepKind,
+} from './src/shared/types.ts';
 import {
   claimFirstAdmin,
   consumeAuthorizationCode,
@@ -282,6 +297,7 @@ interface ClinicTurnInput {
   sessionId: string;
   lang: LanguageCode;
   step: ReceptionistStep;
+  currentStepId?: string;
   userText: string;
   history: Array<{ role: 'user' | 'model'; text: string }>;
   clinic: ClinicConfig;
@@ -290,28 +306,103 @@ interface ClinicTurnInput {
     phone?: string;
     reason?: string;
     slotText?: string;
+    customAnswers?: Record<string, string>;
+  };
+}
+
+const VALID_STEP_KINDS: WorkflowStepKind[] = [
+  'language',
+  'reason',
+  'name',
+  'phone',
+  'slot',
+  'custom',
+  'confirm',
+];
+
+function normalizeWorkflowConfig(
+  rawWorkflow: unknown,
+  industry: IndustryId,
+): IndustryWorkflowConfig {
+  const fallback = getPresetMeta(industry).workflow;
+  if (!rawWorkflow || typeof rawWorkflow !== 'object') {
+    return fallback;
+  }
+  const w = rawWorkflow as Record<string, unknown>;
+  const rawSteps = Array.isArray(w.steps) ? w.steps : [];
+  const steps: WorkflowStepConfig[] = rawSteps
+    .map((item, idx): WorkflowStepConfig | null => {
+      if (!item || typeof item !== 'object') return null;
+      const s = item as Record<string, unknown>;
+      const kind = VALID_STEP_KINDS.includes(s.kind as WorkflowStepKind)
+        ? (s.kind as WorkflowStepKind)
+        : 'custom';
+      const quickReplies = Array.isArray(s.quickReplies)
+        ? s.quickReplies
+            .map((q) => String(q).trim().slice(0, 48))
+            .filter(Boolean)
+            .slice(0, 6)
+        : undefined;
+      return {
+        id: String(s.id || `step_${idx}`).slice(0, 40),
+        kind,
+        enabled: s.enabled !== false,
+        label: String(s.label || `Step ${idx + 1}`).slice(0, 48),
+        promptHint: String(s.promptHint || '').slice(0, 220),
+        ...(quickReplies && quickReplies.length > 0 ? { quickReplies } : {}),
+      };
+    })
+    .filter((s): s is WorkflowStepConfig => s !== null);
+
+  const urgentKeywords = Array.isArray(w.urgentKeywords)
+    ? w.urgentKeywords
+        .map((k) => String(k).trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 30)
+    : fallback.urgentKeywords;
+
+  return {
+    industry,
+    agentName: String(w.agentName || fallback.agentName).slice(0, 30),
+    greetingLine: String(w.greetingLine || fallback.greetingLine).slice(0, 240),
+    servicesSummary: String(w.servicesSummary || fallback.servicesSummary).slice(0, 600),
+    urgentKeywords,
+    escalationMessage: String(w.escalationMessage || fallback.escalationMessage).slice(0, 260),
+    closingNote: String(w.closingNote ?? fallback.closingNote).slice(0, 220),
+    steps: steps.length > 0 ? steps : fallback.steps,
   };
 }
 
 function normalizeClinicConfig(rawClinic: Record<string, unknown> | undefined): ClinicConfig {
+  const indRaw = rawClinic?.industry;
+  const industry: IndustryId =
+    indRaw === 'dermatologist' || indRaw === 'ngo' || indRaw === 'dental' ? indRaw : 'dental';
+  const preset = getPresetMeta(industry);
+  const workflow = normalizeWorkflowConfig(rawClinic?.workflow, industry);
+
   return {
-    clinicId: String(rawClinic?.clinicId || 'smile-dental-pune').slice(0, 60),
-    clinicName: String(rawClinic?.clinicName || 'Smile Dental Care').slice(0, 60),
+    clinicId: String(rawClinic?.clinicId || `${industry}-${preset.defaultOrgName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`).slice(0, 60),
+    clinicName: String(rawClinic?.clinicName || preset.defaultOrgName).slice(0, 60),
     clinicWhatsApp: String(rawClinic?.clinicWhatsApp || '917066100748').slice(0, 20),
     clinicPhone: String(rawClinic?.clinicPhone || '+91 70661 00748').slice(0, 24),
-    consultFee: String(rawClinic?.consultFee || '₹300').slice(0, 20),
-    address: String(rawClinic?.address || 'Kothrud, Pune').slice(0, 80),
-    openHour: Number(rawClinic?.openHour || 10),
-    closeHour: Number(rawClinic?.closeHour || 20),
+    consultFee: String(rawClinic?.consultFee || preset.defaultFeeValue).slice(0, 24),
+    address: String(rawClinic?.address || preset.defaultAddress).slice(0, 80),
+    openHour: Number(rawClinic?.openHour || preset.defaultOpenHour),
+    closeHour: Number(rawClinic?.closeHour || preset.defaultCloseHour),
+    industry,
+    workflow,
   };
 }
 
 async function processClinicTurn(input: ClinicTurnInput) {
   const t0 = performance.now();
-  const { sessionId, lang, step, userText, history, clinic, currentTicket } = input;
+  const { sessionId, lang, step, currentStepId, userText, history, clinic, currentTicket } = input;
+  const workflow = getEffectiveWorkflow(clinic);
+  const activeSteps = getActiveWorkflowSteps(workflow);
+  const industry: IndustryId = clinic.industry ?? 'dental';
 
-  // Sub-5ms deterministic safety guardrail check before calling LLM
-  if (detectUrgency(userText)) {
+  // Sub-5ms deterministic safety guardrail check (including custom workflow urgent keywords) before calling LLM
+  if (detectUrgency(userText, workflow.urgentKeywords)) {
     const detectedLang = detectPreferredLanguage(userText) ?? lang;
     const latencyMs = Math.max(2, Math.round(performance.now() - t0));
     const replyText = getUrgentHandoverMessage(detectedLang, clinic);
@@ -319,11 +410,13 @@ async function processClinicTurn(input: ClinicTurnInput) {
       id: sessionId,
       clinicId: clinic.clinicId,
       clinicName: clinic.clinicName,
+      industry,
       language: detectedLang,
       patientName: currentTicket.name,
       mobile: currentTicket.phone,
       reason: currentTicket.reason || userText.slice(0, 120),
       preferredSlot: currentTicket.slotText,
+      customAnswers: currentTicket.customAnswers,
       urgent: true,
       status: 'escalated',
       latencyMs,
@@ -336,7 +429,7 @@ async function processClinicTurn(input: ClinicTurnInput) {
       latencyMs,
       ttfbMs: latencyMs,
       statusCode: 200,
-      message: `Deterministic clinical guardrail triggered urgent staff handover in ${latencyMs}ms`,
+      message: `Deterministic ${industry} guardrail triggered urgent handover in ${latencyMs}ms`,
       encrypted: true,
     });
     broadcastTicketUpdate(ticket);
@@ -346,8 +439,12 @@ async function processClinicTurn(input: ClinicTurnInput) {
     return {
       replyText,
       step: 'handover' as ReceptionistStep,
+      currentStepId: 'handover',
       urgent: true,
-      extracted: { reason: ticket.reason },
+      extracted: {
+        reason: ticket.reason,
+        customAnswers: ticket.customAnswers,
+      },
       latencyMs,
       ttfbMs: latencyMs,
       engine: 'safety-guardrail' as const,
@@ -361,16 +458,30 @@ async function processClinicTurn(input: ClinicTurnInput) {
     const pureLang = isPureLanguageChoice(userText);
     if (pureLang) {
       const latencyMs = Math.max(3, Math.round(performance.now() - t0));
+      const firstAfterLang = findNextPendingStep(workflow, {
+        langConfirmed: true,
+        reason: currentTicket.reason,
+        name: currentTicket.name,
+        phone: currentTicket.phone,
+        slotText: currentTicket.slotText,
+        customAnswers: currentTicket.customAnswers,
+        confirmed: false,
+      });
+      const nextStepKind: ReceptionistStep = firstAfterLang?.kind ?? 'done';
+      const nextId = firstAfterLang?.id ?? 'done';
+
       const ticket = upsertTicket({
         id: sessionId,
         clinicId: clinic.clinicId,
         clinicName: clinic.clinicName,
+        industry,
         language: pureLang,
         patientName: currentTicket.name,
         mobile: currentTicket.phone,
         reason: currentTicket.reason,
         preferredSlot: currentTicket.slotText,
-        status: 'in_progress',
+        customAnswers: currentTicket.customAnswers,
+        status: nextStepKind === 'done' ? 'confirmed' : 'in_progress',
         latencyMs,
       });
       broadcastTicketUpdate(ticket);
@@ -385,8 +496,9 @@ async function processClinicTurn(input: ClinicTurnInput) {
       broadcastTelemetry('analytics:update', getAnalyticsSnapshot());
 
       return {
-        replyText: getLanguageConfirmReply(pureLang),
-        step: 'reason' as ReceptionistStep,
+        replyText: getLanguageConfirmReply(pureLang, clinic),
+        step: nextStepKind,
+        currentStepId: nextId,
         urgent: false,
         extracted: {},
         latencyMs,
@@ -403,11 +515,13 @@ async function processClinicTurn(input: ClinicTurnInput) {
         id: sessionId,
         clinicId: clinic.clinicId,
         clinicName: clinic.clinicName,
+        industry,
         language: lang,
         patientName: currentTicket.name,
         mobile: currentTicket.phone,
         reason: currentTicket.reason,
         preferredSlot: currentTicket.slotText,
+        customAnswers: currentTicket.customAnswers,
         status: 'in_progress',
         latencyMs,
       });
@@ -415,6 +529,7 @@ async function processClinicTurn(input: ClinicTurnInput) {
       return {
         replyText: "Sorry, I didn't catch that — would you prefer English, Hindi, or Marathi?",
         step: 'language' as ReceptionistStep,
+        currentStepId: 'language',
         urgent: false,
         extracted: {},
         latencyMs,
@@ -426,7 +541,14 @@ async function processClinicTurn(input: ClinicTurnInput) {
   }
 
   const turnLang = detectTurnLanguage(userText, lang);
-  const effectiveStep: ReceptionistStep = step === 'language' ? 'reason' : step;
+  const firstNonLang = activeSteps.find((s) => s.kind !== 'language');
+  const activeStepObj =
+    step === 'language'
+      ? firstNonLang
+      : activeSteps.find((s) => s.id === currentStepId) ??
+        activeSteps.find((s) => s.kind === step) ??
+        firstNonLang;
+  const effectiveStep: ReceptionistStep = activeStepObj?.kind ?? (step === 'language' ? 'reason' : step);
 
   // Deterministic fast confirmation at 'confirm' stage so Indian phrases like "हो करून टाका" / "ho krun taka" / "haan kar do" confirm immediately without looping
   if (effectiveStep === 'confirm') {
@@ -444,11 +566,13 @@ async function processClinicTurn(input: ClinicTurnInput) {
         id: sessionId,
         clinicId: clinic.clinicId,
         clinicName: clinic.clinicName,
+        industry,
         language: turnLang,
         patientName: currentTicket.name,
         mobile: currentTicket.phone,
         reason: currentTicket.reason,
         preferredSlot: currentTicket.slotText,
+        customAnswers: currentTicket.customAnswers,
         status: 'confirmed',
         latencyMs,
       });
@@ -458,7 +582,7 @@ async function processClinicTurn(input: ClinicTurnInput) {
         language: turnLang,
         latencyMs,
         ttfbMs: latencyMs,
-        message: `Booking confirmed (${turnLang}) in ${latencyMs}ms`,
+        message: `Request confirmed (${turnLang}) in ${latencyMs}ms`,
       });
       broadcastTelemetry('log:new', turnLog);
       broadcastTelemetry('analytics:update', getAnalyticsSnapshot());
@@ -466,12 +590,14 @@ async function processClinicTurn(input: ClinicTurnInput) {
       return {
         replyText,
         step: 'done' as ReceptionistStep,
+        currentStepId: 'done',
         urgent: false,
         extracted: {
           name: currentTicket.name,
           phone: currentTicket.phone,
           reason: currentTicket.reason,
           slotText: currentTicket.slotText,
+          customAnswers: currentTicket.customAnswers,
           confirmed: true,
         },
         latencyMs,
@@ -486,6 +612,7 @@ async function processClinicTurn(input: ClinicTurnInput) {
     clinic,
     lang: turnLang,
     step: effectiveStep,
+    currentStepId: activeStepObj?.id,
     history,
     userText,
     currentTicket,
@@ -493,7 +620,7 @@ async function processClinicTurn(input: ClinicTurnInput) {
 
   const finalLang: LanguageCode = aiResult.detectedLanguage ?? turnLang;
 
-  // Deterministic phone & slot validation assist
+  // Deterministic phone, slot & custom workflow field extraction assist
   const parsedPhone = extractIndianMobile(aiResult.extracted.phone || userText);
   const parsedSlot = aiResult.extracted.slotText
     ? parsePreferredSlot(aiResult.extracted.slotText, clinic.openHour, clinic.closeHour)
@@ -506,21 +633,53 @@ async function processClinicTurn(input: ClinicTurnInput) {
   const finalName = aiResult.extracted.name ?? currentTicket.name;
   const finalReason = aiResult.extracted.reason ?? currentTicket.reason;
 
+  const mergedCustomAnswers: Record<string, string> = { ...(currentTicket.customAnswers ?? {}) };
+  if (activeStepObj?.kind === 'custom') {
+    const capturedCustom = aiResult.extracted.customAnswer?.trim();
+    if (capturedCustom) {
+      mergedCustomAnswers[activeStepObj.id] = capturedCustom;
+    } else if (aiResult.nextStep !== 'custom' && userText.length > 0 && !aiResult.urgent) {
+      mergedCustomAnswers[activeStepObj.id] = userText.slice(0, 140);
+    }
+  }
+
+  const nextPendingObj = aiResult.urgent
+    ? null
+    : findNextPendingStep(workflow, {
+        langConfirmed: true,
+        reason: finalReason,
+        name: finalName,
+        phone: finalPhone,
+        slotText: finalSlot,
+        customAnswers: mergedCustomAnswers,
+        confirmed: Boolean(aiResult.extracted.confirmed),
+      });
+
+  const finalStep: ReceptionistStep = aiResult.urgent
+    ? 'handover'
+    : !nextPendingObj
+      ? 'done'
+      : nextPendingObj.kind;
+  const finalStepId: string = aiResult.urgent
+    ? 'handover'
+    : !nextPendingObj
+      ? 'done'
+      : nextPendingObj.id;
+  const finalConfirmed = Boolean(aiResult.extracted.confirmed) || (!aiResult.urgent && !nextPendingObj);
+
   const ticket = upsertTicket({
     id: sessionId,
     clinicId: clinic.clinicId,
     clinicName: clinic.clinicName,
+    industry,
     language: finalLang,
     patientName: finalName,
     mobile: finalPhone,
     reason: finalReason,
     preferredSlot: finalSlot,
+    customAnswers: Object.keys(mergedCustomAnswers).length > 0 ? mergedCustomAnswers : undefined,
     urgent: aiResult.urgent,
-    status: aiResult.urgent
-      ? 'escalated'
-      : aiResult.extracted.confirmed || aiResult.nextStep === 'done'
-        ? 'confirmed'
-        : 'in_progress',
+    status: aiResult.urgent ? 'escalated' : finalConfirmed ? 'confirmed' : 'in_progress',
     latencyMs: aiResult.latencyMs,
   });
 
@@ -529,7 +688,7 @@ async function processClinicTurn(input: ClinicTurnInput) {
     language: finalLang,
     latencyMs: aiResult.latencyMs,
     ttfbMs: aiResult.ttfbMs,
-    message: `Gemini 2.5 Flash (${finalLang}) responded · TTFB ${aiResult.ttfbMs}ms · Total ${aiResult.latencyMs}ms`,
+    message: `Gemini 2.5 Flash (${industry}/${finalLang}) responded · TTFB ${aiResult.ttfbMs}ms · Total ${aiResult.latencyMs}ms`,
   });
   broadcastTicketUpdate(ticket);
   broadcastTelemetry('log:new', turnLog);
@@ -537,14 +696,16 @@ async function processClinicTurn(input: ClinicTurnInput) {
 
   return {
     replyText: aiResult.replyText,
-    step: aiResult.nextStep,
+    step: finalStep,
+    currentStepId: finalStepId,
     urgent: aiResult.urgent,
     extracted: {
       name: finalName,
       phone: finalPhone,
       reason: finalReason,
       slotText: finalSlot,
-      confirmed: aiResult.extracted.confirmed,
+      customAnswers: Object.keys(mergedCustomAnswers).length > 0 ? mergedCustomAnswers : undefined,
+      confirmed: finalConfirmed,
     },
     latencyMs: aiResult.latencyMs,
     ttfbMs: aiResult.ttfbMs,
@@ -586,6 +747,7 @@ app.post('/api/voice/turn', async (req, res) => {
     const sessionId = typeof body.sessionId === 'string' && body.sessionId ? body.sessionId : crypto.randomUUID();
     const lang: LanguageCode = body.lang === 'hi' || body.lang === 'mr' ? body.lang : 'en';
     const step: ReceptionistStep = body.step || 'reason';
+    const currentStepId = typeof body.currentStepId === 'string' ? body.currentStepId : undefined;
     const userText = typeof body.userText === 'string' ? body.userText.trim() : '';
     const history = Array.isArray(body.history) ? body.history.slice(-10) : [];
     const currentTicket = body.currentTicket ?? {};
@@ -602,6 +764,7 @@ app.post('/api/voice/turn', async (req, res) => {
         sessionId,
         lang,
         step,
+        currentStepId,
         userText,
         history,
         clinic,
@@ -630,6 +793,7 @@ app.post('/api/voice/turn', async (req, res) => {
       sessionId,
       lang,
       step,
+      currentStepId,
       userText,
       history,
       clinic,
@@ -720,6 +884,7 @@ app.post('/api/voice/converse', express.json({ limit: '3mb' }), async (req, res)
     const bodyLang: LanguageCode = body.lang === 'hi' || body.lang === 'mr' ? body.lang : 'en';
     const effectiveLang: LanguageCode = stt.language ?? bodyLang;
     const step: ReceptionistStep = body.step || 'reason';
+    const currentStepId = typeof body.currentStepId === 'string' ? body.currentStepId : undefined;
     const history = Array.isArray(body.history) ? body.history.slice(-10) : [];
     const currentTicket = body.currentTicket ?? {};
     const clinic = normalizeClinicConfig(body.clinic);
@@ -729,6 +894,7 @@ app.post('/api/voice/converse', express.json({ limit: '3mb' }), async (req, res)
       sessionId,
       lang: effectiveLang,
       step,
+      currentStepId,
       userText: transcript,
       history,
       clinic,

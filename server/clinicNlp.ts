@@ -1,4 +1,5 @@
-import type { ClinicConfig, LanguageCode, PreferredSlot } from '../src/shared/types.ts';
+import { getEffectiveWorkflow } from '../src/shared/industryWorkflows.ts';
+import type { ClinicConfig, IndustryId, LanguageCode, PreferredSlot } from '../src/shared/types.ts';
 
 const NUMBER_WORDS: Record<string, number> = {
   zero: 0, 'शून्य': 0, 'जीरो': 0,
@@ -8,7 +9,7 @@ const NUMBER_WORDS: Record<string, number> = {
 };
 
 export const URGENT_PATTERN =
-  /(severe|unbearable|bleeding|swelling|swollen|fever|accident|emergency|broken|knocked|pus\b|can'?t breathe|cannot breathe|बहुत दर्द|तेज़? दर्द|असहनीय|खून|सूजन|बुखार|आपातकाल|इमरजेंसी|एक्सीडेंट|सांस|खूप दुखत|असह्य|रक्त|सूज|ताप|आणीबाणी|अपघात|श्वास|bahut dard|tej dard|khoon|sujan|khup dukh|rakt)/i;
+  /(severe|unbearable|bleeding|swelling|swollen|fever|accident|emergency|broken|knocked|pus\b|blisters?|allergic reaction|anaphylaxis|burn|medical crisis|child safety|abuse|flood|homeless|starving|can'?t breathe|cannot breathe|बहुत दर्द|तेज़? दर्द|असहनीय|खून|सूजन|बुखार|आपातकाल|इमरजेंसी|एक्सीडेंट|सांस|खूप दुखत|असह्य|रक्त|सूज|ताप|आणीबाणी|अपघात|श्वास|पुरळ|जळजळ|bahut dard|tej dard|khoon|sujan|khup dukh|rakt)/i;
 
 export function normalizeDigitsAndWords(input: string): string {
   const devanagari = '०१२३४५६७८९';
@@ -21,8 +22,20 @@ export function normalizeDigitsAndWords(input: string): string {
     .join(' ');
 }
 
-export function detectUrgency(text: string): boolean {
-  return URGENT_PATTERN.test(text) || URGENT_PATTERN.test(normalizeDigitsAndWords(text));
+export function detectUrgency(text: string, extraKeywords: string[] = []): boolean {
+  const normalized = normalizeDigitsAndWords(text);
+  if (URGENT_PATTERN.test(text) || URGENT_PATTERN.test(normalized)) {
+    return true;
+  }
+  const lower = text.toLowerCase();
+  const normLower = normalized.toLowerCase();
+  for (const kw of extraKeywords) {
+    const clean = kw.trim().toLowerCase();
+    if (clean.length >= 3 && (lower.includes(clean) || normLower.includes(clean))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function extractIndianMobile(raw: string): string | null {
@@ -90,20 +103,31 @@ export function parsePreferredSlot(raw: string, openHour: number, closeHour: num
 }
 
 export function getUrgentHandoverMessage(lang: LanguageCode, clinic: ClinicConfig): string {
+  const industry: IndustryId = clinic.industry ?? 'dental';
+  const customEsc = clinic.workflow?.escalationMessage?.trim();
   if (lang === 'hi') {
-    return `अरेरे, सुनकर बहुत बुरा लगा कि आपको इतनी तकलीफ़ हो रही है। मैं अभी तुरंत हमारे स्टाफ से बात करवा रही हूँ — कृपया अभी ${clinic.clinicPhone} पर कॉल करें, या ज़रूरत लगे तो पास के अस्पताल जाएं।`;
+    if (industry === 'ngo') {
+      return `यह एक ज़रूरी मामला लग रहा है। मैं तुरंत हमारी टीम को सूचित कर रही हूँ — कृपया अभी ${clinic.clinicPhone} पर कॉल करें।`;
+    }
+    return `अरेरे, आपको काफी तकलीफ़ लग रही है। मैं अभी तुरंत हमारे स्टाफ से बात करवा रही हूँ — कृपया अभी ${clinic.clinicPhone} पर कॉल करें, या ज़रूरत लगे तो पास के अस्पताल जाएं।`;
   }
   if (lang === 'mr') {
+    if (industry === 'ngo') {
+      return `ही तातडीची मदत वाटतेय. मी आत्ताच आमच्या टीमला कळवतेय — कृपया लगेच ${clinic.clinicPhone} वर कॉल करा.`;
+    }
     return `अरेरे, तुम्हाला खूपच त्रास होतोय असं दिसतंय! मी आत्ताच आमच्या क्लिनिकच्या टीमला सांगतेय — कृपया लगेच ${clinic.clinicPhone} वर कॉल करा, किंवा खूप इमर्जन्सी वाटली तर जवळच्या हॉस्पिटलमध्ये जा.`;
   }
-  return `Oh, I am so sorry you are in severe discomfort. I am escalating this straight to our clinic desk right now — please call ${clinic.clinicPhone} immediately, or head to the nearest hospital if it is an emergency.`;
+  if (customEsc) {
+    return customEsc.replace(/\{phone\}/gi, clinic.clinicPhone);
+  }
+  return `I am escalating this straight to our desk right now — please call ${clinic.clinicPhone} immediately, or head to emergency care if urgent.`;
 }
 
 const MARATHI_WORDING_RE =
-  /(\bmarathi\b|\bmarathit\b|मराठी|\bmala\b|\bmaza\b|\bmazha\b|\bmazi\b|\btumhi\b|\baahe\b|\baahet\b|\bdukh(at|to|toy|ta)\b|\bdaat\b|\budya\b|\bsakali\b|\bsandhyakali\b|\bdupari\b|\bhoy\b|\bnako\b|\bkadhi\b|\bkevha\b|\bpahije\b|\bhavi\b|\bhavay\b|\bboluya\b|\bsanga\b|\bkrupaya\b|\bmadhe\b|\bmadhye\b|\bkiti\b|\bkuthe\b|\bkay\b|\bchalel\b|\bkashi\b|\bkasa\b|\bahes\b|\byaychay\b|\bkaraychay\b|मला|माझे|माझं|तुम्ही|दुखत|दुखतोय|उद्या|सकाळी|संध्याकाळी|दुपारी|होय|नाही|आहे|आहेत|कधी|केव्हा|पाहिजे|हवी|बोला|बोलूया|किती|कुठे|काय|चालेल|कशी|कसा|आहेस|करायचंय|यायचंय)/i;
+  /(\bmarathi\b|\bmarathit\b|मराठी|\bmala\b|\bmaza\b|\bmazha\b|\bmazi\b|\btumhi\b|\baahe\b|\baahet\b|\bdukh(at|to|toy|ta)\b|\bdaat\b|\budya\b|\bsakali\b|\bsandhyakali\b|\bdupari\b|\bhoy\b|\bnako\b|\bkadhi\b|\bkevha\b|\bpahije\b|\bhavi\b|\bhavay\b|\bboluya\b|\bsanga\b|\bkrupaya\b|\bmadhe\b|\bmadhye\b|\bkiti\b|\bkuthe\b|\bkay\b|\bchalel\b|\bkashi\b|\bkasa\b|\bahes\b|\byaychay\b|\bkaraychay\b|मला|माझे|माझं|तुम्ही|दुखत|दुखतोय|उद्या|सकाळी|संध्याकाळी|दुपारी|होय|नाही|आहे|आहेत|कधी|केव्हा|पाहिजे|हवी|बोला|बोलूया|किती|कुठे|काय|चालेल|कशी|कसा|आहेस|करायचंय|यायचंय|देणगी|स्वयंसेवक|त्वचा|केस)/i;
 
 const HINDI_WORDING_RE =
-  /(\bhindi\b|\bhindee\b|हिंदी|हिन्दी|\bmujhe\b|\bmera\b|\bmeri\b|\baap\b|\bhoon\b|\bhun\b|\bdard\b|\bdaant\b|\bsubah\b|\bshaam\b|\bdopahar\b|\bhaan\b|\bnahin\b|\bchahiye\b|\bkaro\b|\bbatao\b|\bboliye\b|\bbataiye\b|\bkripya\b|\bkitna\b|\bkitni\b|\bkitne\b|\bkab\b|\bkahan\b|\bbaje\b|\bmein\b|\bkaise\b|\bkya\b|\bchalta\b|मुझे|मेरा|मेरी|आप|हूँ|हूं|दर्द|कल|सुबह|शाम|दोपहर|हाँ|हां|नहीं|चाहिए|बताइए|बताओ|बोलिए|कितना|कितने|कब|कहाँ|बजे|कैसे|क्या)/i;
+  /(\bhindi\b|\bhindee\b|हिंदी|हिन्दी|\bmujhe\b|\bmera\b|\bmeri\b|\baap\b|\bhoon\b|\bhun\b|\bdard\b|\bdaant\b|\bsubah\b|\bshaam\b|\bdopahar\b|\bhaan\b|\bnahin\b|\bchahiye\b|\bkaro\b|\bbatao\b|\bboliye\b|\bbataiye\b|\bkripya\b|\bkitna\b|\bkitni\b|\bkitne\b|\bkab\b|\bkahan\b|\bbaje\b|\bmein\b|\bkaise\b|\bkya\b|\bchalta\b|मुझे|मेरा|मेरी|आप|हूँ|हूं|दर्द|कल|सुबह|शाम|दोपहर|हाँ|हां|नहीं|चाहिए|बताइए|बताओ|बोलिए|कितना|कितने|कब|कहाँ|बजे|कैसे|क्या|दान|स्वयंसेवक|त्वचा|बाल)/i;
 
 const ENGLISH_EXPLICIT_RE = /(\benglish\b|\binglish\b|अंग्रेजी|इंग्रजी|इंग्लिश)/i;
 
@@ -111,19 +135,16 @@ export function detectPreferredLanguage(raw: string): LanguageCode | null {
   const t = raw.trim().toLowerCase();
   if (!t) return null;
 
-  // Explicit language choice (spoken, typed, or chip)
   if (/(\bmarathi\b|\bmarathit\b|मराठी)/i.test(t)) return 'mr';
   if (/(\bhindi\b|\bhindee\b|हिंदी|हिन्दी)/i.test(t)) return 'hi';
   if (ENGLISH_EXPLICIT_RE.test(t)) return 'en';
 
-  // Implicit Marathi / Hindi (Devanagari or Romanized Minglish/Hinglish)
   if (MARATHI_WORDING_RE.test(t)) return 'mr';
   if (HINDI_WORDING_RE.test(t)) return 'hi';
 
-  // Clear English sentence/question/clinical wording cue (excluding bare greetings like "hello"/"hi")
   if (
     /[a-z]{2,}/i.test(t) &&
-    /\b(pain|tooth|toothache|ache|teeth|clean|cleaning|braces|root|canal|cavity|checkup|appointment|book|slot|today|tomorrow|morning|evening|afternoon|fee|fees|cost|price|timings|hours|open|sunday|address|location|doctor|please|need|want|how|what|when|where|who|can|do)\b/i.test(
+    /\b(pain|tooth|toothache|ache|teeth|clean|cleaning|braces|root|canal|cavity|checkup|skin|acne|pimple|hair|rash|allergy|pigmentation|laser|dermatologist|donate|donation|volunteer|ngo|charity|relief|csr|fund|education|appointment|book|slot|today|tomorrow|morning|evening|afternoon|fee|fees|cost|price|timings|hours|open|sunday|address|location|doctor|please|need|want|how|what|when|where|who|can|do)\b/i.test(
       t,
     )
   ) {
@@ -133,10 +154,6 @@ export function detectPreferredLanguage(raw: string): LanguageCode | null {
   return null;
 }
 
-/**
- * Returns a LanguageCode ONLY if the utterance is purely selecting a language (e.g. "Marathi", "मराठीत बोला", "Hindi please")
- * without also asking a clinical/FAQ question or giving booking details that need an immediate Gemini answer.
- */
 export function isPureLanguageChoice(raw: string): LanguageCode | null {
   const chosen = detectPreferredLanguage(raw);
   if (!chosen) return null;
@@ -157,7 +174,37 @@ export function detectTurnLanguage(raw: string, fallback: LanguageCode): Languag
   return detected ?? fallback;
 }
 
-export function getLanguageConfirmReply(lang: LanguageCode): string {
+export function getLanguageConfirmReply(lang: LanguageCode, clinic?: ClinicConfig): string {
+  const industry: IndustryId = clinic?.industry ?? 'dental';
+  const wf = clinic ? getEffectiveWorkflow(clinic) : null;
+  const firstPending = wf?.steps.find((s) => s.enabled && s.kind !== 'language');
+
+  if (firstPending && firstPending.kind !== 'reason') {
+    if (firstPending.kind === 'name') {
+      if (lang === 'hi') return 'जी बिल्कुल, हम हिंदी में बात करते हैं! कृपया आपका शुभ नाम बता दीजिए?';
+      if (lang === 'mr') return 'हो नक्की, आपण मराठीत बोलूया! कृपया तुमचं नाव सांगाल का?';
+      return `Of course, let's speak in English! May I know your good name first?`;
+    }
+    if (firstPending.kind === 'phone') {
+      if (lang === 'hi') return 'जी बिल्कुल, हम हिंदी में बात करते हैं! आपका १० अंकों का मोबाइल नंबर बता दीजिए।';
+      if (lang === 'mr') return 'हो नक्की, आपण मराठीत बोलूया! तुमचा दहा अंकी मोबाइल नंबर सांगाल का?';
+      return `Of course, let's speak in English! Could you share your 10-digit mobile number?`;
+    }
+    if (firstPending.kind === 'custom') {
+      if (lang === 'en') return `Of course, let's speak in English! ${firstPending.promptHint}`;
+    }
+  }
+
+  if (industry === 'dermatologist') {
+    if (lang === 'hi') return 'जी बिल्कुल, हम हिंदी में बात करते हैं! बताइए, त्वचा या बालों से जुड़ी क्या समस्या है?';
+    if (lang === 'mr') return 'हो नक्की, आपण मराठीत बोलूया! सांगा ना, त्वचा किंवा केसांची काही तक्रार आहे की अपॉइंटमेंट हवीय?';
+    return "Of course, let's speak in English! What skin or hair concern can I help you with today?";
+  }
+  if (industry === 'ngo') {
+    if (lang === 'hi') return 'जी बिल्कुल, हम हिंदी में बात करते हैं! बताइए, आप दान, वॉलंटियरिंग या किसी मदद के लिए जुड़ना चाहते हैं?';
+    if (lang === 'mr') return 'हो नक्की, आपण मराठीत बोलूया! सांगा ना, देणगी, स्वयंसेवक काम किंवा मदतीबद्दल कशासाठी कॉल केलात?';
+    return "Of course, let's speak in English! Are you calling to donate, volunteer, or connect with our programs?";
+  }
   if (lang === 'hi') {
     return 'जी बिल्कुल, हम हिंदी में बात करते हैं! बताइए, आज मैं आपकी क्या मदद कर सकती हूँ?';
   }
@@ -188,13 +235,27 @@ export function getBookingConfirmedReply(
   slotText?: string,
 ): string {
   const name = patientName?.trim() || (lang === 'en' ? 'there' : '');
-  const slot = slotText?.trim() || (lang === 'mr' ? 'तुमची वेळ' : lang === 'hi' ? 'आपका स्लॉट' : 'your slot');
+  const slot = slotText?.trim();
+  const industry: IndustryId = clinic.industry ?? 'dental';
+  const closingEn = clinic.workflow?.closingNote?.trim();
+
   if (lang === 'mr') {
-    return `झालं बघा${name ? ` ${name}` : ''}! मी ${clinic.clinicName} साठी ${slot} चं बुकिंग पक्कं केलं आहे.`;
+    if (industry === 'ngo') {
+      return `धन्यवाद${name ? ` ${name}` : ''}! ${clinic.clinicName} साठी तुमची नोंद${slot ? ` (${slot})` : ''} पक्की केली आहे. आमची टीम लवकरच संपर्क करेल.`;
+    }
+    return `झालं बघा${name ? ` ${name}` : ''}! मी ${clinic.clinicName} साठी${slot ? ` ${slot} चं` : ''} बुकिंग पक्कं केलं आहे.`;
   }
   if (lang === 'hi') {
-    return `हो गया${name ? ` ${name} जी` : ''}! मैंने ${clinic.clinicName} के लिए ${slot} पक्का कर दिया है।`;
+    if (industry === 'ngo') {
+      return `धन्यवाद${name ? ` ${name} जी` : ''}! ${clinic.clinicName} के लिए आपका अनुरोध${slot ? ` (${slot})` : ''} पक्का कर लिया है। हमारी टीम जल्द संपर्क करेगी।`;
+    }
+    return `हो गया${name ? ` ${name} जी` : ''}! मैंने ${clinic.clinicName} के लिए${slot ? ` ${slot}` : ''} पक्का कर दिया है।`;
   }
-  return `All set${name ? `, ${name}` : ''}! I've confirmed ${slot} at ${clinic.clinicName}.`;
+  const base =
+    industry === 'ngo'
+      ? `Thank you${name ? `, ${name}` : ''}! I've logged your request${slot ? ` for ${slot}` : ''} with ${clinic.clinicName}.`
+      : `All set${name ? `, ${name}` : ''}! I've confirmed${slot ? ` ${slot}` : ' your request'} at ${clinic.clinicName}.`;
+  return closingEn ? `${base} ${closingEn}` : base;
 }
+
 

@@ -11,6 +11,7 @@ import { runStaticClinicTurn } from '../src/utils/staticDemoEngine.ts';
 import { mapLangToSarvam, mapSarvamLangToApp } from '../server/sarvamClient.ts';
 import { encodeFloat32ChunksToWavBase64 } from '../src/utils/audioEngine.ts';
 import { signWebhookPayload } from '../server/crypto.ts';
+import { buildClinicConfigForIndustry } from '../src/shared/industryWorkflows.ts';
 import { handler as lambdaHandler } from '../infra/aws/lambda/leadWebhookHandler.ts';
 
 describe('Multi-Language Clinic NLP & AWS Lambda Handler', () => {
@@ -117,6 +118,97 @@ describe('Multi-Language Clinic NLP & AWS Lambda Handler', () => {
     });
     expect(confirmMrDevanagari.step).toBe('done');
     expect(confirmMrDevanagari.extracted.confirmed).toBe(true);
+  });
+
+  it('supports Dermatologist and NGO presets plus custom workflow progression', () => {
+    const derm = buildClinicConfigForIndustry('dermatologist');
+    const dermStep1 = runStaticClinicTurn({
+      sessionId: 'sess-derm-1',
+      lang: 'en',
+      step: 'reason',
+      currentStepId: 'reason',
+      userText: 'Acne and pimples on cheeks',
+      clinic: derm,
+      currentTicket: {},
+    });
+    expect(dermStep1.ticket.reason).toBe('Acne and pimples on cheeks');
+    expect(dermStep1.step).toBe('custom');
+    expect(dermStep1.currentStepId).toBe('custom_duration');
+
+    const dermStep2 = runStaticClinicTurn({
+      sessionId: 'sess-derm-1',
+      lang: 'mr',
+      step: 'custom',
+      currentStepId: 'custom_duration',
+      userText: '२ महिन्यांपासून आहे',
+      clinic: derm,
+      currentTicket: { reason: dermStep1.extracted.reason },
+    });
+    expect(dermStep2.step).toBe('name');
+    expect(dermStep2.extracted.customAnswers?.custom_duration).toBe('२ महिन्यांपासून आहे');
+    expect(dermStep2.ticket.industry).toBe('dermatologist');
+
+    const ngo = buildClinicConfigForIndustry('ngo');
+    const customNgo = {
+      ...ngo,
+      workflow: {
+        ...ngo.workflow!,
+        urgentKeywords: [...ngo.workflow!.urgentKeywords, 'ration emergency'],
+        steps: [
+          ...ngo.workflow!.steps.filter((s) => s.kind !== 'slot').slice(0, 4),
+          {
+            id: 'custom_city',
+            kind: 'custom' as const,
+            enabled: true,
+            label: 'City / Area',
+            promptHint: 'Which city or area are you calling from?',
+          },
+          ...ngo.workflow!.steps.filter((s) => s.kind === 'phone' || s.kind === 'confirm'),
+        ],
+      },
+    };
+
+    expect(detectUrgency('Need ration emergency help', customNgo.workflow.urgentKeywords)).toBe(true);
+
+    const ngoReason = runStaticClinicTurn({
+      sessionId: 'sess-ngo-1',
+      lang: 'hi',
+      step: 'reason',
+      currentStepId: 'reason',
+      userText: 'दान करना चाहते हैं',
+      clinic: customNgo,
+      currentTicket: {},
+    });
+    expect(ngoReason.ticket.reason).toBe('दान करना चाहते हैं');
+    expect(ngoReason.step).toBe('custom');
+    expect(ngoReason.currentStepId).toBe('custom_cause');
+
+    const ngoCause = runStaticClinicTurn({
+      sessionId: 'sess-ngo-1',
+      lang: 'hi',
+      step: 'custom',
+      currentStepId: 'custom_cause',
+      userText: 'बाल शिक्षा',
+      clinic: customNgo,
+      currentTicket: { reason: ngoReason.extracted.reason },
+    });
+    expect(ngoCause.step).toBe('name');
+
+    const ngoPhone = runStaticClinicTurn({
+      sessionId: 'sess-ngo-1',
+      lang: 'en',
+      step: 'phone',
+      currentStepId: 'phone',
+      userText: '9876543210',
+      clinic: customNgo,
+      currentTicket: {
+        reason: ngoReason.extracted.reason,
+        name: 'Aditi Kulkarni',
+        customAnswers: { custom_cause: 'बाल शिक्षा', custom_city: 'Kothrud, Pune' },
+      },
+    });
+    // Slot was omitted in customNgo so flow jumps cleanly to confirm
+    expect(ngoPhone.step).toBe('confirm');
   });
 
   it('detects urgent clinical symptoms across English, Hindi, and Marathi', () => {

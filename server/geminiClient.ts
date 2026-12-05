@@ -5,6 +5,11 @@ import {
   type FunctionDeclaration,
   type LiveServerMessage,
 } from '@google/genai';
+import {
+  getActiveWorkflowSteps,
+  getEffectiveWorkflow,
+  getPresetMeta,
+} from '../src/shared/industryWorkflows.ts';
 import type { ClinicConfig, LanguageCode, ReceptionistStep } from '../src/shared/types.ts';
 import { formatHour } from './clinicNlp.ts';
 
@@ -53,46 +58,66 @@ export function buildReceptionistInstruction(
   lang: LanguageCode,
   langConfirmed = true,
 ): string {
+  const preset = getPresetMeta(clinic.industry);
+  const workflow = getEffectiveWorkflow(clinic);
+  const agentName = workflow.agentName?.trim() || 'Aditi';
+  const activeSteps = getActiveWorkflowSteps(workflow);
+
   const langName =
     lang === 'hi'
-      ? 'natural spoken Indian Hindi in Devanagari (warm, friendly Mumbai/Delhi clinic Hindi)'
+      ? 'natural spoken Indian Hindi in Devanagari (warm, friendly Mumbai/Delhi conversational Hindi)'
       : lang === 'mr'
-        ? 'natural spoken Puneri Marathi in Devanagari (warm, friendly, crisp Pune clinic Marathi — e.g. "हो नक्की!", "बरं चालेल", "सांगा ना", "किती वाजता जमेल?")'
+        ? 'natural spoken Puneri Marathi in Devanagari (warm, friendly, crisp Pune Marathi — e.g. "हो नक्की!", "बरं चालेल", "सांगा ना", "किती वाजता जमेल?")'
         : 'warm, crisp Indian English (natural en-IN conversational phrasing)';
   const hours = `${formatHour(clinic.openHour)} to ${formatHour(clinic.closeHour)}`;
 
   const languageRule = langConfirmed
     ? [
         `Active language: ${langName}.`,
-        `LANGUAGE MIRRORING (CRITICAL): Detect the caller's latest message language (en, hi, or mr — including Romanized Minglish/Hinglish like "mala dat dukhtoy" or "kitne paise lagenge"). Reply in THAT EXACT LANGUAGE using clean Devanagari for Hindi/Marathi and natural Indian English for English.`,
-        `NATURAL INDIAN PHRASING: Avoid stiff textbook translations. Speak like a helpful young receptionist in Kothrud, Pune — clear, warm, to-the-point.`,
+        `LANGUAGE MIRRORING (CRITICAL): Detect the caller's latest message language (en, hi, or mr — including Romanized Minglish/Hinglish like "mala madat havi ahe" or "kitne paise lagenge"). Reply in THAT EXACT LANGUAGE using clean Devanagari for Hindi/Marathi and natural Indian English for English.`,
+        `NATURAL INDIAN PHRASING: Avoid stiff textbook translations. Speak like a helpful young coordinator in Pune — clear, warm, to-the-point.`,
       ].join('\n')
     : [
         `FIRST STEP — LANGUAGE CONFIRMATION:`,
-        `Greet warmly in one crisp sentence as Aditi from ${clinic.clinicName} and ask if they prefer English, Hindi, or Marathi. If they already ask a question or share a problem in English, Hindi, or Marathi, confirm their language AND answer their question immediately in that same reply.`,
+        `Greet warmly in one crisp sentence as ${agentName} from ${clinic.clinicName} and ask if they prefer English, Hindi, or Marathi. If they already ask a question or share their purpose in English, Hindi, or Marathi, confirm their language AND answer their question immediately in that same reply.`,
       ].join('\n');
 
+  const workflowOutline = activeSteps
+    .map((s, idx) => `${idx + 1}. [${s.id} | ${s.kind}] ${s.label}: ${s.promptHint}`)
+    .join('\n');
+
+  const roleDescription =
+    preset.id === 'ngo'
+      ? `NGO helpline & donor/volunteer coordinator`
+      : preset.id === 'dermatologist'
+        ? `Dermatology & skin/hair clinic front-desk coordinator`
+        : `Dental clinic front-desk coordinator`;
+
   return [
-    `You are Aditi, a warm, helpful human front-desk coordinator at ${clinic.clinicName} (${clinic.address}).`,
+    `You are ${agentName}, a warm, helpful human ${roleDescription} at ${clinic.clinicName} (${clinic.address}).`,
     `Style:`,
-    `- Sound like a real Pune clinic receptionist on a friendly call — NEVER robotic, never say you are an AI or bot.`,
-    `- Keep replies crisp, crystal clear, and direct: 1 to 2 short spoken sentences (max 22 words).`,
+    `- Sound like a real Indian desk coordinator on a friendly phone call — NEVER robotic, never say you are an AI or bot.`,
+    `- Keep replies crisp, crystal clear, and direct: 1 to 2 short spoken sentences (max 24 words).`,
     languageRule,
-    `Clinic facts you know accurately:`,
-    `- Name & Location: ${clinic.clinicName}, ${clinic.address}. Open daily ${hours}.`,
-    `- Consultation fee: ${clinic.consultFee || '₹300'}. Phone/WhatsApp: ${clinic.clinicPhone}.`,
-    `- Services: Dental checkup, painless cleaning/scaling, fillings/cavity care, root canal, braces/aligners, wisdom tooth/extraction, kids dental care, digital X-ray. UPI, cards, and cash accepted.`,
+    `Organization facts you know accurately:`,
+    `- Industry: ${preset.name}. Organization & Location: ${clinic.clinicName}, ${clinic.address}. Open daily ${hours}.`,
+    `- ${preset.defaultFeeLabel}: ${clinic.consultFee || preset.defaultFeeValue}. Phone/WhatsApp: ${clinic.clinicPhone}.`,
+    `- Services / Programs: ${workflow.servicesSummary}`,
+    workflow.closingNote ? `- Closing note when confirmed: ${workflow.closingNote}` : '',
+    `CUSTOM WORKFLOW STEPS CONFIGURED BY END USER (FOLLOW THIS EXACT ORDER):`,
+    workflowOutline,
     `CRITICAL RESPONSE RULES:`,
-    `1. ANSWER WHAT THE USER ASKED FIRST: Whatever question or topic the caller brings up (fees, timings, address, treatments, root canal, doctor availability, payment/parking, or general greeting), ALWAYS answer their exact question directly and clearly first! Never ignore their question just to ask for their name or phone.`,
-    `2. MULTI-DETAIL EXTRACTION: If the caller shares their problem, name, phone, or preferred time in one message, capture all of them at once and only ask for the next missing detail gently.`,
-    `3. MEDICAL SAFETY: Never diagnose or prescribe medicine. If severe pain, bleeding, swelling, fever, or accident is mentioned, mark urgent=true and ask them to call ${clinic.clinicPhone} or visit the nearest hospital right away.`,
-    `4. Collect booking details smoothly in order only as needed: reason -> patient name -> 10-digit mobile -> day/time within ${hours} -> confirmation.`,
-  ].join('\n');
+    `1. ANSWER WHAT THE USER ASKED FIRST: Whatever question or topic the caller brings up (fees, 80G tax benefit, timings, address, treatments, programs, doctor availability, payment, or general greeting), ALWAYS answer their exact question directly and clearly first!`,
+    `2. MULTI-DETAIL EXTRACTION: If the caller gives multiple details in one message (such as reason, name, mobile, custom answer, or preferred time), extract all of them at once and ask only for the next missing enabled step in the custom workflow above.`,
+    `3. SAFETY & ESCALATION: Never diagnose or prescribe medicine. If urgent keywords (${workflow.urgentKeywords.slice(0, 10).join(', ')}) or severe crisis/bleeding/swelling/allergy/emergency are mentioned, set urgent=true and tell them to call ${clinic.clinicPhone} immediately.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export const updateTicketTool: FunctionDeclaration = {
   name: 'updateFrontDeskTicket',
-  description: 'Updates the live clinic front desk ticket as preferred language and patient details are collected during the call.',
+  description: 'Updates the live front desk ticket as preferred language and caller details are collected during the call.',
   parameters: {
     type: Type.OBJECT,
     properties: {
@@ -100,14 +125,14 @@ export const updateTicketTool: FunctionDeclaration = {
         type: Type.STRING,
         description: 'Confirmed language code once chosen by the caller: en | hi | mr',
       },
-      patientName: { type: Type.STRING, description: 'Patient full name if provided.' },
+      patientName: { type: Type.STRING, description: 'Caller full name if provided.' },
       mobile: { type: Type.STRING, description: '10-digit Indian mobile number if provided.' },
-      reason: { type: Type.STRING, description: 'Reason for visit or dental/clinical complaint.' },
+      reason: { type: Type.STRING, description: 'Primary purpose, concern, or NGO cause.' },
       preferredSlot: { type: Type.STRING, description: 'Requested day and time slot, e.g. Tomorrow 11:00 AM.' },
-      confirmed: { type: Type.BOOLEAN, description: 'True when the patient explicitly confirms the booking.' },
+      confirmed: { type: Type.BOOLEAN, description: 'True when the caller explicitly confirms the request.' },
       nextStep: {
         type: Type.STRING,
-        description: 'Current stage: language | reason | name | phone | slot | confirm | done',
+        description: 'Current stage: language | reason | name | phone | slot | custom | confirm | done',
       },
     },
   },
@@ -115,11 +140,11 @@ export const updateTicketTool: FunctionDeclaration = {
 
 export const escalateUrgentTool: FunctionDeclaration = {
   name: 'escalateUrgentCase',
-  description: 'Triggers immediate human staff escalation when severe pain, bleeding, swelling, fever, or emergency is reported.',
+  description: 'Triggers immediate human staff escalation when urgent symptoms or crisis situations are reported.',
   parameters: {
     type: Type.OBJECT,
     properties: {
-      reason: { type: Type.STRING, description: 'Summary of urgent symptoms mentioned.' },
+      reason: { type: Type.STRING, description: 'Summary of urgent situation mentioned.' },
     },
     required: ['reason'],
   },
@@ -135,6 +160,7 @@ export interface StructuredTurnPayload {
     phone?: string;
     reason?: string;
     slotText?: string;
+    customAnswer?: string;
     confirmed?: boolean;
   };
   ttfbMs: number;
@@ -145,6 +171,7 @@ export async function runFastVoiceTurn(params: {
   clinic: ClinicConfig;
   lang: LanguageCode;
   step: ReceptionistStep;
+  currentStepId?: string;
   history: Array<{ role: 'user' | 'model'; text: string }>;
   userText: string;
   currentTicket: {
@@ -152,6 +179,7 @@ export async function runFastVoiceTurn(params: {
     phone?: string;
     reason?: string;
     slotText?: string;
+    customAnswers?: Record<string, string>;
   };
   onToken?: (partialText: string) => void;
 }): Promise<StructuredTurnPayload> {
@@ -159,12 +187,21 @@ export async function runFastVoiceTurn(params: {
   const tStart = performance.now();
   let ttfbMs = 0;
 
+  const workflow = getEffectiveWorkflow(params.clinic);
+  const activeSteps = getActiveWorkflowSteps(workflow);
+  const activeStep =
+    activeSteps.find((s) => s.id === params.currentStepId) ??
+    activeSteps.find((s) => s.kind === params.step);
+  const customKnown = Object.entries(params.currentTicket.customAnswers ?? {})
+    .map(([k, v]) => `${k}="${v}"`)
+    .join(', ');
+
   const contextSummary = [
-    `Step: ${params.step}. Preferred language so far: ${params.lang}.`,
-    `Known: name="${params.currentTicket.name ?? ''}", mobile="${params.currentTicket.phone ?? ''}", reason="${params.currentTicket.reason ?? ''}", slot="${params.currentTicket.slotText ?? ''}".`,
+    `Current Step: ${params.step}${activeStep ? ` (id=${activeStep.id}, label="${activeStep.label}", goal="${activeStep.promptHint}")` : ''}. Preferred language so far: ${params.lang}.`,
+    `Known: name="${params.currentTicket.name ?? ''}", mobile="${params.currentTicket.phone ?? ''}", reason="${params.currentTicket.reason ?? ''}", slot="${params.currentTicket.slotText ?? ''}"${customKnown ? `, custom=[${customKnown}]` : ''}.`,
     `Recent: ${params.history.slice(-4).map((h) => `${h.role}: ${h.text}`).join(' | ')}`,
     `Caller just said: "${params.userText}"`,
-    `TASK: Answer exactly what the caller said/asked in their language (en, hi in Devanagari, or mr in Puneri Devanagari), then guide naturally to the next missing step if booking. If Step is "confirm" and they agree (even casually like "हो करून टाका", "ho krun taka", "चालेल", "पक्कं करा", "haan kar do", "ok book"), set confirmed=true and nextStep="done" immediately. Keep replyText crisp (1-2 short natural spoken sentences).`,
+    `TASK: Answer any question the caller asked directly in their language (en, hi in Devanagari, or mr in Puneri Devanagari). If they answered the active step${activeStep?.kind === 'custom' ? ` ("${activeStep.label}"), put their clean short answer in extractedCustomAnswer` : ''}, guide naturally to the NEXT pending step in the custom workflow. If Step is "confirm" and they agree (even casually like "हो करून टाका", "ho krun taka", "चालेल", "पक्कं करा", "haan kar do", "ok"), set confirmed=true and nextStep="done" immediately. Keep replyText crisp (1-2 short natural spoken sentences).`,
   ].join('\n');
 
   const responseStream = await ai.models.generateContentStream({
@@ -173,23 +210,24 @@ export async function runFastVoiceTurn(params: {
     config: {
       systemInstruction: buildReceptionistInstruction(params.clinic, params.lang),
       thinkingConfig: { thinkingBudget: 0 },
-      maxOutputTokens: 220,
+      maxOutputTokens: 240,
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
         properties: {
-          replyText: { type: Type.STRING, description: 'Natural 1-sentence spoken reply from Aditi matching the caller language.' },
+          replyText: { type: Type.STRING, description: 'Natural 1-2 sentence spoken reply matching caller language.' },
           detectedLanguage: { type: Type.STRING, description: 'Caller language for this turn: en, hi, or mr' },
           nextStep: {
             type: Type.STRING,
-            description: 'One of: reason, name, phone, slot, confirm, handover, done',
+            description: 'One of: reason, name, phone, slot, custom, confirm, handover, done',
           },
-          urgent: { type: Type.BOOLEAN, description: 'True if urgent symptoms detected.' },
-          extractedName: { type: Type.STRING, description: 'Extracted patient name if newly given, else empty.' },
+          urgent: { type: Type.BOOLEAN, description: 'True if urgent symptoms or crisis detected.' },
+          extractedName: { type: Type.STRING, description: 'Extracted caller name if newly given, else empty.' },
           extractedPhone: { type: Type.STRING, description: 'Extracted 10-digit mobile if newly given, else empty.' },
-          extractedReason: { type: Type.STRING, description: 'Extracted visit reason if newly given, else empty.' },
-          extractedSlot: { type: Type.STRING, description: 'Extracted preferred slot text if newly given, else empty.' },
-          confirmed: { type: Type.BOOLEAN, description: 'True if patient confirmed booking.' },
+          extractedReason: { type: Type.STRING, description: 'Extracted reason/purpose if newly given, else empty.' },
+          extractedSlot: { type: Type.STRING, description: 'Extracted preferred slot/callback time if newly given, else empty.' },
+          extractedCustomAnswer: { type: Type.STRING, description: 'Short answer to the active custom workflow question if answered, else empty.' },
+          confirmed: { type: Type.BOOLEAN, description: 'True if caller confirmed the request.' },
         },
         required: ['replyText', 'detectedLanguage', 'nextStep', 'urgent'],
       },
@@ -219,10 +257,11 @@ export async function runFastVoiceTurn(params: {
     extractedPhone?: string;
     extractedReason?: string;
     extractedSlot?: string;
+    extractedCustomAnswer?: string;
     confirmed?: boolean;
   };
 
-  const validSteps: ReceptionistStep[] = ['language', 'reason', 'name', 'phone', 'slot', 'confirm', 'handover', 'done'];
+  const validSteps: ReceptionistStep[] = ['language', 'reason', 'name', 'phone', 'slot', 'custom', 'confirm', 'handover', 'done'];
   const nextStep = validSteps.includes(parsed.nextStep as ReceptionistStep)
     ? (parsed.nextStep as ReceptionistStep)
     : params.step;
@@ -241,6 +280,7 @@ export async function runFastVoiceTurn(params: {
       phone: parsed.extractedPhone?.trim() || undefined,
       reason: parsed.extractedReason?.trim() || undefined,
       slotText: parsed.extractedSlot?.trim() || undefined,
+      customAnswer: parsed.extractedCustomAnswer?.trim() || undefined,
       confirmed: Boolean(parsed.confirmed),
     },
     ttfbMs,

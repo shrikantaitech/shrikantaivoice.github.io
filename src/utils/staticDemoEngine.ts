@@ -1,4 +1,18 @@
-import type { ClinicConfig, FrontDeskTicket, LanguageCode, ReceptionistStep, VoiceTurnResult } from '../shared/types.ts';
+import {
+  findNextPendingStep,
+  getActiveWorkflowSteps,
+  getEffectiveWorkflow,
+  getPresetMeta,
+} from '../shared/industryWorkflows.ts';
+import type {
+  ClinicConfig,
+  FrontDeskTicket,
+  IndustryId,
+  LanguageCode,
+  ReceptionistStep,
+  VoiceTurnResult,
+  WorkflowStepConfig,
+} from '../shared/types.ts';
 
 const NUMBER_WORDS: Record<string, number> = {
   zero: 0, 'शून्य': 0, 'जीरो': 0,
@@ -8,23 +22,23 @@ const NUMBER_WORDS: Record<string, number> = {
 };
 
 const URGENT_RE =
-  /(severe|unbearable|bleeding|swelling|swollen|fever|accident|emergency|broken|knocked|pus\b|can'?t breathe|cannot breathe|बहुत दर्द|तेज़? दर्द|असहनीय|खून|सूजन|बुखार|आपातकाल|इमरजेंसी|एक्सीडेंट|सांस|खूप दुखत|असह्य|रक्त|सूज|ताप|आणीबाणी|अपघात|श्वास|bahut dard|tej dard|khoon|sujan|khup dukh|rakt)/i;
+  /(severe|unbearable|bleeding|swelling|swollen|fever|accident|emergency|broken|knocked|pus\b|blisters?|allergic reaction|anaphylaxis|burn|medical crisis|child safety|abuse|flood|homeless|starving|can'?t breathe|cannot breathe|बहुत दर्द|तेज़? दर्द|असहनीय|खून|सूजन|बुखार|आपातकाल|इमरजेंसी|एक्सीडेंट|सांस|खूप दुखत|असह्य|रक्त|सूज|ताप|आणीबाणी|अपघात|श्वास|पुरळ|जळजळ|bahut dard|tej dard|khoon|sujan|khup dukh|rakt)/i;
 
 const FAQ_HOURS = /(timings?|opening hours|working hours|clinic hours|sunday|weekend|when (do|are) you open|कब खुल|रविवार|संडे|टाइमिंग|वेळ काय|रविवारी|कधी उघड|किती वाजेपर्यंत|kitti vajeparyant|vel kay|kab khul|timing kay)/i;
-const FAQ_FEE = /(\bfees?\b|\bprice\b|\bcost\b|charges|kitna kharch|kiti kharch|कितने पैसे|फीस|शुल्क|किती पैसे|किती फी|\bफी\b|kitne paise|kiti paise|charges kiti|fee kiti|fee kitni)/i;
+const FAQ_FEE = /(\bfees?\b|\bprice\b|\bcost\b|charges|80g|tax|kitna kharch|kiti kharch|कितने पैसे|फीस|शुल्क|किती पैसे|किती फी|\bफी\b|kitne paise|kiti paise|charges kiti|fee kiti|fee kitni)/i;
 const FAQ_ADDR = /(address|location|where are you|directions|parking|कहाँ|पता|लोकेशन|पार्किंग|कुठे|पत्ता|kaha hai|kuthe aahe|patta kay)/i;
-const FAQ_SERVICES = /(root canal|rct|cleaning|scaling|whitening|braces|aligner|implant|cavity|filling|extract|wisdom|x-?ray|kids|pediatric|treatment|services|सफाई|रूट कनाल|ब्रेसेस|दात काढणे|स्वच्छता|तपासणी|karta ka|karte hain)/i;
-const FAQ_DOCTOR = /(doctor|dentist|who is|dr\.?|डॉक्टर|कौन हैं|कोण आहे)/i;
+const FAQ_SERVICES = /(root canal|rct|cleaning|scaling|whitening|braces|aligner|implant|cavity|filling|extract|wisdom|x-?ray|kids|pediatric|treatment|services|acne|pimple|hair|prp|laser|pigmentation|melasma|eczema|allergy|donate|donation|volunteer|ngo|program|csr|relief|सफाई|रूट कनाल|ब्रेसेस|दात काढणे|स्वच्छता|तपासणी|मुंहासे|बाल|दान|स्वयंसेवक|karta ka|karte hain)/i;
+const FAQ_DOCTOR = /(doctor|dentist|dermatologist|skin specialist|coordinator|who is|dr\.?|डॉक्टर|कौन हैं|कोण आहे)/i;
 const FAQ_PAYMENT = /(upi|gpay|phonepe|card|cash|online|paytm|पेमेंट|ऑनलाइन|कार्ड)/i;
 const GREETING_ONLY_RE = /^(hi+|hello+|hey+|namaste|namaskar|नमस्ते|नमस्कार|हॅलो|हेलो|kasa ahes|kashi ahes|kaise ho|how are you|good morning|good afternoon|good evening)[!?. ]*$/i;
 const WHO_RE = /(who are you|tum kon|aap kaun|तुम्ही कोण|आप कौन|तुमचं नाव|आपका नाम)/i;
 const THANKS_RE = /(\bthank|\bdhanyawad|\bshukriya|\bbye\b|धन्यवाद|आभार|शुक्रिया)/i;
 
 const MARATHI_WORDING_RE =
-  /(\bmarathi\b|\bmarathit\b|मराठी|\bmala\b|\bmaza\b|\bmazha\b|\bmazi\b|\btumhi\b|\baahe\b|\baahet\b|\bdukh(at|to|toy|ta)\b|\bdaat\b|\budya\b|\bsakali\b|\bsandhyakali\b|\bdupari\b|\bhoy\b|\bnako\b|\bkadhi\b|\bkevha\b|\bpahije\b|\bhavi\b|\bhavay\b|\bboluya\b|\bsanga\b|\bkrupaya\b|\bmadhe\b|\bmadhye\b|\bkiti\b|\bkuthe\b|\bkay\b|\bchalel\b|\bkashi\b|\bkasa\b|\bahes\b|\byaychay\b|\bkaraychay\b|मला|माझे|माझं|तुम्ही|दुखत|दुखतोय|उद्या|सकाळी|संध्याकाळी|दुपारी|होय|नाही|आहे|आहेत|कधी|केव्हा|पाहिजे|हवी|बोला|बोलूया|किती|कुठे|काय|चालेल|कशी|कसा|आहेस|करायचंय|यायचंय)/i;
+  /(\bmarathi\b|\bmarathit\b|मराठी|\bmala\b|\bmaza\b|\bmazha\b|\bmazi\b|\btumhi\b|\baahe\b|\baahet\b|\bdukh(at|to|toy|ta)\b|\bdaat\b|\budya\b|\bsakali\b|\bsandhyakali\b|\bdupari\b|\bhoy\b|\bnako\b|\bkadhi\b|\bkevha\b|\bpahije\b|\bhavi\b|\bhavay\b|\bboluya\b|\bsanga\b|\bkrupaya\b|\bmadhe\b|\bmadhye\b|\bkiti\b|\bkuthe\b|\bkay\b|\bchalel\b|\bkashi\b|\bkasa\b|\bahes\b|\byaychay\b|\bkaraychay\b|मला|माझे|माझं|तुम्ही|दुखत|दुखतोय|उद्या|सकाळी|संध्याकाळी|दुपारी|होय|नाही|आहे|आहेत|कधी|केव्हा|पाहिजे|हवी|बोला|बोलूया|किती|कुठे|काय|चालेल|कशी|कसा|आहेस|करायचंय|यायचंय|देणगी|स्वयंसेवक|त्वचा|केस)/i;
 
 const HINDI_WORDING_RE =
-  /(\bhindi\b|\bhindee\b|हिंदी|हिन्दी|\bmujhe\b|\bmera\b|\bmeri\b|\baap\b|\bhoon\b|\bhun\b|\bdard\b|\bdaant\b|\bsubah\b|\bshaam\b|\bdopahar\b|\bhaan\b|\bnahin\b|\bchahiye\b|\bkaro\b|\bbatao\b|\bboliye\b|\bbataiye\b|\bkripya\b|\bkitna\b|\bkitni\b|\bkitne\b|\bkab\b|\bkahan\b|\bbaje\b|\bmein\b|\bkaise\b|\bkya\b|\bchalta\b|मुझे|मेरा|मेरी|आप|हूँ|हूं|दर्द|कल|सुबह|शाम|दोपहर|हाँ|हां|नहीं|चाहिए|बताइए|बताओ|बोलिए|कितना|कितने|कब|कहाँ|बजे|कैसे|क्या)/i;
+  /(\bhindi\b|\bhindee\b|हिंदी|हिन्दी|\bmujhe\b|\bmera\b|\bmeri\b|\baap\b|\bhoon\b|\bhun\b|\bdard\b|\bdaant\b|\bsubah\b|\bshaam\b|\bdopahar\b|\bhaan\b|\bnahin\b|\bchahiye\b|\bkaro\b|\bbatao\b|\bboliye\b|\bbataiye\b|\bkripya\b|\bkitna\b|\bkitni\b|\bkitne\b|\bkab\b|\bkahan\b|\bbaje\b|\bmein\b|\bkaise\b|\bkya\b|\bchalta\b|मुझे|मेरा|मेरी|आप|हूँ|हूं|दर्द|कल|सुबह|शाम|दोपहर|हाँ|हां|नहीं|चाहिए|बताइए|बताओ|बोलिए|कितना|कितने|कब|कहाँ|बजे|कैसे|क्या|दान|स्वयंसेवक|त्वचा|बाल)/i;
 
 const ENGLISH_EXPLICIT_RE = /(\benglish\b|\binglish\b|अंग्रेजी|इंग्रजी|इंग्लिश)/i;
 
@@ -72,7 +86,7 @@ function extractName(raw: string): string {
     s.match(/(?:मेरा नाम|माझे नाव|माझं नाव|नाम|नाव)\s+([^\d,.]{2,30})/);
   if (m) s = m[1];
   s = s.replace(/\s+(hai|है|आहे|ahe|hoon|हूँ|हूं)\s*$/i, '').trim().split(/\s+/).slice(0, 3).join(' ');
-  return s.replace(/\b([a-z])/g, (c) => c.toUpperCase()) || 'Patient';
+  return s.replace(/\b([a-z])/g, (c) => c.toUpperCase()) || 'Caller';
 }
 
 function parseSlot(raw: string, openHour: number, closeHour: number, lang: LanguageCode): string | null {
@@ -90,7 +104,7 @@ function parseSlot(raw: string, openHour: number, closeHour: number, lang: Langu
   let min = 0;
   const m = t.match(/(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?/i);
   if (m) {
-    hour = Number(matchNum(m[1]));
+    hour = Number(m[1]);
     min = m[2] ? Number(m[2]) : 0;
     const ap = m[3] ? m[3][0].toLowerCase() : '';
     if (ap === 'p' && hour < 12) hour += 12;
@@ -116,10 +130,6 @@ function parseSlot(raw: string, openHour: number, closeHour: number, lang: Langu
   return `${dayEn} at ${fmtHour(hour, min)}`;
 }
 
-function matchNum(s: string): string {
-  return s;
-}
-
 function isYes(t: string): boolean {
   return /(?:\byes\b|\byeah\b|\byep\b|\byup\b|\bok(?:ay)?\b|\bsure\b|\bconfirm(?:ed)?\b|\bdone\b|\bfix\b|\bbook\b|\bhaan\b|\bhaa\b|\bha\b|\bji\b|\bhoy\b|\bho\b|\bchalel\b|\bchalega\b|\bbarobar\b|\btheek\b|\bthik\b|\bnakki\b|\bpakka\b|\bkarun\s*taka?\b|\bkrun\s*taka?\b|\bkar\s*do\b|\bkardo\b|\bkara\b|\bkra\b|(?:^|[\s,।.!?])(?:होय|हो|हाँ|हां|जी|ठीक|बरोबर|चालेल|नक्की|पक्कं|पक्का|करा|करो|डन|ओके|कन्फर्म|फिक्स)(?=$|[\s,।.!?])|करून टाका|करून टाक|करून द्या|बुक करा|कर दो|बुक कर दो|पक्का कर दो)/i.test(
     t,
@@ -142,7 +152,7 @@ function detectLanguageSelection(raw: string): LanguageCode | null {
   if (HINDI_WORDING_RE.test(t)) return 'hi';
   if (
     /[a-z]{2,}/i.test(t) &&
-    /\b(pain|tooth|toothache|ache|teeth|clean|cleaning|braces|root|canal|cavity|checkup|appointment|book|slot|today|tomorrow|morning|evening|afternoon|fee|fees|cost|price|timings|hours|open|sunday|address|location|doctor|please|need|want|how|what|when|where|who|can|do)\b/i.test(
+    /\b(pain|tooth|toothache|ache|teeth|clean|cleaning|braces|root|canal|cavity|checkup|skin|acne|pimple|hair|rash|allergy|pigmentation|laser|dermatologist|donate|donation|volunteer|ngo|charity|relief|csr|fund|education|appointment|book|slot|today|tomorrow|morning|evening|afternoon|fee|fees|cost|price|timings|hours|open|sunday|address|location|doctor|please|need|want|how|what|when|where|who|can|do)\b/i.test(
       t,
     )
   ) {
@@ -166,19 +176,120 @@ function isPureLangChoice(raw: string): LanguageCode | null {
   return cleaned.length <= 3 ? chosen : null;
 }
 
+function hasUrgentKeyword(text: string, norm: string, keywords: string[]): boolean {
+  if (URGENT_RE.test(text) || URGENT_RE.test(norm)) return true;
+  const lower = text.toLowerCase();
+  const normLower = norm.toLowerCase();
+  return keywords.some((k) => {
+    const clean = k.trim().toLowerCase();
+    return clean.length >= 3 && (lower.includes(clean) || normLower.includes(clean));
+  });
+}
+
+function promptForWorkflowStep(
+  stepObj: WorkflowStepConfig,
+  lang: LanguageCode,
+  industry: IndustryId,
+  clinic: ClinicConfig,
+  collected: { name?: string; slotText?: string },
+): string {
+  const hoursEn = `${fmtHour(clinic.openHour)} to ${fmtHour(clinic.closeHour)}`;
+  const hoursHi = `${fmtHourLocalized(clinic.openHour, 0, 'hi')} से ${fmtHourLocalized(clinic.closeHour, 0, 'hi')}`;
+  const hoursMr = `${fmtHourLocalized(clinic.openHour, 0, 'mr')} ते ${fmtHourLocalized(clinic.closeHour, 0, 'mr')}`;
+
+  if (stepObj.kind === 'custom') {
+    if (stepObj.id === 'custom_duration') {
+      if (lang === 'hi') return 'यह समस्या कितने समय से है और क्या आप अभी कोई क्रीम या दवा इस्तेमाल कर रहे हैं?';
+      if (lang === 'mr') return 'हा त्रास कधीपासून आहे आणि तुम्ही सध्या कोणती क्रीम किंवा औषध वापरत आहात का?';
+      return stepObj.promptHint;
+    }
+    if (stepObj.id === 'custom_cause') {
+      if (lang === 'hi') return 'आप किस कार्यक्रम से जुड़ना चाहेंगे — बाल शिक्षा, हेल्थ कैंप, महिला सशक्तिकरण या राहत कार्य?';
+      if (lang === 'mr') return 'तुम्ही कोणत्या उपक्रमाशी जोडू इच्छिता — बाल शिक्षण, आरोग्य शिबीर, महिला सक्षमीकरण की आपत्कालीन मदत?';
+      return stepObj.promptHint;
+    }
+    if (lang === 'hi') return `कृपया बताइए: ${stepObj.label}?`;
+    if (lang === 'mr') return `कृपया सांगा: ${stepObj.label}?`;
+    return stepObj.promptHint || `Could you share ${stepObj.label}?`;
+  }
+
+  if (stepObj.kind === 'reason') {
+    if (industry === 'dermatologist') {
+      if (lang === 'hi') return 'जी बताइए, त्वचा या बालों से जुड़ी क्या समस्या है?';
+      if (lang === 'mr') return 'सांगा ना, त्वचा किंवा केसांची काय तक्रार आहे?';
+      return 'Could you tell me what skin or hair concern brings you in?';
+    }
+    if (industry === 'ngo') {
+      if (lang === 'hi') return 'जी बताइए, आप दान, वॉलंटियरिंग या किसी मदद के लिए जुड़ना चाहते हैं?';
+      if (lang === 'mr') return 'सांगा ना, देणगी, स्वयंसेवक काम किंवा मदतीबद्दल काय माहिती हवीय?';
+      return 'How would you like to connect — donating, volunteering, or seeking support?';
+    }
+    if (lang === 'hi') return 'जी बताइए, आज मैं आपकी क्या मदद कर सकती हूँ?';
+    if (lang === 'mr') return 'सांगा ना, आज दातांचा काही त्रास आहे की अपॉइंटमेंट हवीय?';
+    return 'Tell me, what dental concern can I help you with today?';
+  }
+
+  if (stepObj.kind === 'name') {
+    if (lang === 'hi') return 'जी ठीक है! आपका शुभ नाम बता देंगे?';
+    if (lang === 'mr') return 'बरं चालेल! तुमचं नाव सांगाल का?';
+    return 'Got it! And may I ask your good name?';
+  }
+
+  if (stepObj.kind === 'phone') {
+    const n = collected.name ? ` ${collected.name}` : '';
+    if (lang === 'hi') return `शुक्रिया${n ? `${n} जी` : ''}। आपका १० अंकों का मोबाइल नंबर बता दीजिए।`;
+    if (lang === 'mr') return `छान${n}! आता तुमचा दहा अंकी मोबाइल नंबर सांगा म्हणजे नोंद करून घेते.`;
+    return `Thanks${n ? `, ${collected.name}` : ''}. What is your 10-digit mobile number?`;
+  }
+
+  if (stepObj.kind === 'slot') {
+    if (industry === 'ngo') {
+      if (lang === 'hi') return `हमारी टीम किस दिन और कितने बजे आपसे संपर्क करे? (${hoursHi})`;
+      if (lang === 'mr') return `आमच्या टीमने कोणत्या दिवशी आणि किती वाजता कॉल करावा? (${hoursMr})`;
+      return `Which day and time works best for our coordinator callback or visit? (${hoursEn})`;
+    }
+    if (lang === 'hi') return `किस दिन और कितने बजे आना सही रहेगा? हम ${hoursHi} तक खुले रहते हैं।`;
+    if (lang === 'mr') return `कोणत्या दिवशी आणि किती वाजता यायला जमेल? आम्ही ${hoursMr} चालू असतो.`;
+    return `Which day and time works best for you? We are open ${hoursEn}.`;
+  }
+
+  if (stepObj.kind === 'confirm') {
+    const s = collected.slotText || (lang === 'mr' ? 'ही माहिती' : lang === 'hi' ? 'यह अनुरोध' : 'these details');
+    if (lang === 'hi') return `तो ${s} पक्का कर दूँ?`;
+    if (lang === 'mr') return `मग ${s} चं बुकिंग पक्कं करू का?`;
+    return `Great, shall I go ahead and confirm ${s} for you?`;
+  }
+
+  return stepObj.promptHint;
+}
+
 export function runStaticClinicTurn(params: {
   sessionId: string;
   lang: LanguageCode;
   step: ReceptionistStep;
+  currentStepId?: string;
   userText: string;
   clinic: ClinicConfig;
-  currentTicket: { name?: string; phone?: string; reason?: string; slotText?: string };
+  currentTicket: {
+    name?: string;
+    phone?: string;
+    reason?: string;
+    slotText?: string;
+    customAnswers?: Record<string, string>;
+  };
 }): VoiceTurnResult {
   const t0 = performance.now();
-  const { step, userText, clinic, currentTicket } = params;
+  const { step, currentStepId, userText, clinic, currentTicket } = params;
+  const industry: IndustryId = clinic.industry ?? 'dental';
+  const workflow = getEffectiveWorkflow(clinic);
+  const preset = getPresetMeta(industry);
+  const agentName = workflow.agentName?.trim() || 'Aditi';
+  const activeSteps = getActiveWorkflowSteps(workflow);
+
   const inferredLang = detectLanguageSelection(userText);
   let activeLang: LanguageCode = inferredLang ?? params.lang;
   const norm = normalizeText(userText);
+
   const hoursEn = `${fmtHour(clinic.openHour)} to ${fmtHour(clinic.closeHour)}`;
   const hoursHi = `${fmtHourLocalized(clinic.openHour, 0, 'hi')} से ${fmtHourLocalized(clinic.closeHour, 0, 'hi')}`;
   const hoursMr = `${fmtHourLocalized(clinic.openHour, 0, 'mr')} ते ${fmtHourLocalized(clinic.closeHour, 0, 'mr')}`;
@@ -186,84 +297,146 @@ export function runStaticClinicTurn(params: {
   const copyFor = (l: LanguageCode) =>
     ({
       en: {
-        langConfirm: "Of course, let's speak in English! Tell me, how can I help you today?",
         askLanguage: "Sorry, I didn't catch that — would you prefer English, Hindi, or Marathi?",
-        askName: 'Got it! And may I ask your good name?',
-        askPhone: (n: string) => `Thanks, ${n}. What's your 10-digit mobile number?`,
-        phoneAgain: "Could you share a valid 10-digit mobile number so our desk can reach you?",
-        askSlot: `Which day and time works best for you? We're open ${hoursEn}.`,
-        slotAgain: `We're open between ${hoursEn} — would Tomorrow at 11 AM work for you?`,
-        confirm: (s: string) => `Great, shall I go ahead and note ${s} for you?`,
-        done: (n: string, s: string) => `All set, ${n}! I've noted ${s} at ${clinic.clinicName}.`,
-        urgent: `Oh, I'm sorry you're in severe discomfort. Please call ${clinic.clinicPhone} right away or visit the nearest hospital if it's urgent.`,
-        retry: 'Just a quick yes or no — should I confirm that slot?',
-        faqHours: `We're open daily from ${hoursEn}, including Sundays by appointment.`,
-        faqFee: `The consultation fee is ${clinic.consultFee}. Treatment charges depend on the checkup.`,
-        faqAddr: `We're located at ${clinic.address}, with easy two-wheeler and car parking nearby.`,
-        faqServices: `Yes, we handle dental checkups, painless cleaning, fillings, root canals, braces, and extractions. Would you like to book a visit?`,
-        faqDoctor: `Our senior dental specialists are available ${hoursEn}. Shall I book a checkup for you?`,
-        faqPay: `Yes, we accept UPI, GPay, PhonePe, cards, and cash at the desk.`,
+        phoneAgain: 'Could you share a valid 10-digit mobile number so our desk can reach you?',
+        slotAgain: `We are available between ${hoursEn} — would Tomorrow at 11 AM work for you?`,
+        done: (n: string, s: string) =>
+          `${
+            industry === 'ngo'
+              ? `Thank you${n ? `, ${n}` : ''}! I've logged your request${s ? ` for ${s}` : ''} at ${clinic.clinicName}.`
+              : `All set${n ? `, ${n}` : ''}! I've noted${s ? ` ${s}` : ' your visit'} at ${clinic.clinicName}.`
+          }${workflow.closingNote ? ` ${workflow.closingNote}` : ''}`,
+        urgent: workflow.escalationMessage
+          ? workflow.escalationMessage.replace(/\{phone\}/gi, clinic.clinicPhone)
+          : `Please call ${clinic.clinicPhone} right away or visit emergency care immediately.`,
+        retry: 'Just a quick yes or no — should I confirm this request?',
+        faqHours: `We are open daily from ${hoursEn}, including weekends by prior request.`,
+        faqFee:
+          industry === 'ngo'
+            ? `${clinic.clinicName} is ${clinic.consultFee}. Would you like our team to share donation or volunteer details?`
+            : `The consultation fee is ${clinic.consultFee}. Any procedure charges are shared clearly after evaluation.`,
+        faqAddr: `We are located at ${clinic.address}.`,
+        faqServices: `${workflow.servicesSummary} Would you like me to note a request for you?`,
+        faqDoctor:
+          industry === 'ngo'
+            ? `Our NGO coordinators are available ${hoursEn}. Shall I schedule a callback?`
+            : `Our specialists are available ${hoursEn}. Shall I book a consultation slot for you?`,
+        faqPay: `Yes, we accept UPI, GPay, PhonePe, cards, and cash.`,
         greeting: `I'm doing great, thank you! How can I help you at ${clinic.clinicName} today?`,
-        who: `I'm Aditi, the front-desk coordinator at ${clinic.clinicName}. How can I assist you?`,
+        who: `I'm ${agentName}, the front-desk coordinator at ${clinic.clinicName}. How can I assist you?`,
         thanks: `You're very welcome! Feel free to reach out anytime.`,
       },
       hi: {
-        langConfirm: 'जी बिल्कुल, हम हिंदी में बात करते हैं! बताइए, आज मैं आपकी क्या मदद कर सकती हूँ?',
         askLanguage: 'माफ़ कीजिए, आप किस भाषा में बात करना चाहेंगे — English, हिंदी, या मराठी?',
-        askName: 'जी ठीक है! आपका शुभ नाम बता देंगे?',
-        askPhone: (n: string) => `शुक्रिया ${n} जी। आपका १० अंकों का मोबाइल नंबर बता दीजिए।`,
         phoneAgain: 'कृपया सही १० अंकों का मोबाइल नंबर बता दीजिए।',
-        askSlot: `किस दिन और कितने बजे आना सही रहेगा? हमारा क्लिनिक ${hoursHi} तक खुला रहता है।`,
-        slotAgain: `हम ${hoursHi} तक खुले रहते हैं — क्या कल सुबह ११ बजे का टाइम ठीक रहेगा?`,
-        confirm: (s: string) => `तो ${s} का स्लॉट पक्का कर दूँ?`,
-        done: (n: string, s: string) => `हो गया ${n} जी! मैंने ${clinic.clinicName} के लिए ${s} नोट कर लिया है।`,
-        urgent: `सुनकर बहुत दुख हुआ। कृपया देर न करें, अभी ${clinic.clinicPhone} पर कॉल करें या नज़दीकी अस्पताल जाएं।`,
-        retry: 'बस हाँ या नहीं बता दीजिए, क्या यह टाइम पक्का कर दूँ?',
-        faqHours: `हमारा क्लिनिक रोज़ ${hoursHi} तक खुला रहता है, रविवार को भी अपॉइंटमेंट मिलता है।`,
-        faqFee: `कंसल्टेशन फीस ${clinic.consultFee} है, और बाकी इलाज की जानकारी डॉक्टर जांच के बाद बताते हैं।`,
-        faqAddr: `हमारा पता है: ${clinic.address}। यहाँ पास में पार्किंग की भी सुविधा है।`,
-        faqServices: `जी बिल्कुल, हमारे यहाँ चेकअप, क्लीनिंग, फिलिंग, रूट कनाल, ब्रेसेस और सभी डेंटल ट्रीटमेंट होते हैं। क्या अपॉइंटमेंट बुक करूँ?`,
-        faqDoctor: `हमारे अनुभवी डेंटल डॉक्टर ${hoursHi} उपलब्ध रहते हैं। क्या आपके लिए स्लॉट देखूँ?`,
-        faqPay: `जी हाँ, क्लिनिक में यूपीआई, जीपे, कार्ड और कैश सभी चलते हैं।`,
+        slotAgain: `हम ${hoursHi} तक उपलब्ध हैं — क्या कल सुबह ११ बजे का समय ठीक रहेगा?`,
+        done: (n: string, s: string) =>
+          industry === 'ngo'
+            ? `धन्यवाद${n ? ` ${n} जी` : ''}! मैंने ${clinic.clinicName} के लिए आपका अनुरोध${s ? ` (${s})` : ''} दर्ज कर लिया है। हमारी टीम जल्द संपर्क करेगी।`
+            : `हो गया${n ? ` ${n} जी` : ''}! मैंने ${clinic.clinicName} के लिए${s ? ` ${s}` : ''} नोट कर लिया है।`,
+        urgent:
+          industry === 'ngo'
+            ? `यह ज़रूरी स्थिति लग रही है। कृपया तुरंत ${clinic.clinicPhone} पर कॉल करें।`
+            : `सुनकर बहुत दुख हुआ। कृपया देर न करें, अभी ${clinic.clinicPhone} पर कॉल करें या नज़दीकी अस्पताल जाएं।`,
+        retry: 'बस हाँ या नहीं बता दीजिए, क्या यह अनुरोध पक्का कर दूँ?',
+        faqHours: `हमारा केंद्र रोज़ ${hoursHi} तक खुला रहता है।`,
+        faqFee:
+          industry === 'ngo'
+            ? `${clinic.clinicName} (${clinic.consultFee}) में आप दान या वॉलंटियर के रूप में जुड़ सकते हैं। क्या मैं आपकी जानकारी दर्ज करूँ?`
+            : `कंसल्टेशन फीस ${clinic.consultFee} है, और बाकी जानकारी जांच के बाद बताई जाती है।`,
+        faqAddr: `हमारा पता है: ${clinic.address}।`,
+        faqServices:
+          industry === 'dermatologist'
+            ? `जी हाँ, हमारे यहाँ मुंहासे, बाल झड़ना, पीआरपी, स्किन एलर्जी, पिगमेंटेशन और लेज़र ट्रीटमेंट उपलब्ध हैं। क्या अपॉइंटमेंट बुक करूँ?`
+            : industry === 'ngo'
+              ? `जी हाँ, हम बाल शिक्षा, हेल्थ कैंप, महिला सशक्तिकरण और आपदा राहत में काम करते हैं और 80G दान व वॉलंटियरिंग लेते हैं। क्या आपकी डिटेल दर्ज करूँ?`
+              : `जी बिल्कुल, हमारे यहाँ चेकअप, क्लीनिंग, फिलिंग, रूट कनाल, ब्रेसेस और सभी डेंटल ट्रीटमेंट होते हैं। क्या अपॉइंटमेंट बुक करूँ?`,
+        faqDoctor:
+          industry === 'ngo'
+            ? `हमारे कोऑर्डिनेटर ${hoursHi} उपलब्ध रहते हैं। क्या आपके लिए कॉलबैक तय करूँ?`
+            : `हमारे अनुभवी डॉक्टर ${hoursHi} उपलब्ध रहते हैं। क्या आपके लिए स्लॉट देखूँ?`,
+        faqPay: `जी हाँ, यूपीआई, जीपे, कार्ड और कैश सभी चलते हैं।`,
         greeting: `मैं बिल्कुल ठीक हूँ, धन्यवाद! बताइए, आज ${clinic.clinicName} में आपकी क्या मदद करूँ?`,
-        who: `मैं अदिति हूँ, ${clinic.clinicName} के फ्रंट-डेस्क से। बताइए, क्या मदद कर सकती हूँ?`,
+        who: `मैं ${agentName} हूँ, ${clinic.clinicName} की ओर से। बताइए, क्या मदद कर सकती हूँ?`,
         thanks: `आपका बहुत-बहुत धन्यवाद! कभी भी कॉल कीजिएगा।`,
       },
       mr: {
-        langConfirm: 'हो नक्की, आपण मराठीत बोलूया! सांगा ना, आज दातांचा काही त्रास आहे की माहिती हवीय?',
         askLanguage: 'माफ करा, नीट ऐकू आलं नाही — English, हिंदी की मराठी, कोणत्या भाषेत बोलूया?',
-        askName: 'बरं चालेल! तुमचं नाव सांगाल का?',
-        askPhone: (n: string) => `छान ${n}! आता तुमचा दहा अंकी मोबाइल नंबर सांगा म्हणजे नोंद करून घेते.`,
         phoneAgain: 'कृपया बरोबर दहा अंकी मोबाइल नंबर सांगा म्हणजे संपर्क करता येईल.',
-        askSlot: `कोणत्या दिवशी आणि किती वाजता यायला जमेल? क्लिनिक ${hoursMr} चालू असतं.`,
-        slotAgain: `आम्ही ${hoursMr} उघडे असतो — उद्या सकाळी ११ वाजताची वेळ तुम्हाला जमेल का?`,
-        confirm: (s: string) => `मग ${s} चं बुकिंग पक्कं करू का?`,
-        done: (n: string, s: string) => `झालं बघा ${n}! मी ${clinic.clinicName} साठी ${s} नोंदवलं आहे.`,
-        urgent: `अरेरे, तुम्हाला खूपच त्रास होतोय वाटतं! कृपया लगेच ${clinic.clinicPhone} वर कॉल करा किंवा जवळच्या हॉस्पिटलमध्ये जा.`,
-        retry: 'फक्त हो किंवा नाही सांगा — ही वेळ पक्की करू का?',
-        faqHours: `आमचं क्लिनिक रोज ${hoursMr} चालू असतं, रविवारी पण अपॉइंटमेंट मिळते.`,
-        faqFee: `तपासणी फी ${clinic.consultFee} आहे. पुढच्या उपचारांचा खर्च डॉक्टर तपासल्यावर सांगतील.`,
-        faqAddr: `आमचा पत्ता आहे: ${clinic.address}. क्लिनिकजवळ पार्किंगची सोय पण आहे.`,
-        faqServices: `हो नक्की! आमच्याकडे तपासणी, दात स्वच्छ करणं, फिलिंग, रूट कनाल, ब्रेसेस आणि दात काढणं हे सगळं होतं. अपॉइंटमेंट बुक करू का?`,
-        faqDoctor: `आमचे अनुभवी डॉक्टर ${hoursMr} क्लिनिकमध्ये असतात. तुमची वेळ ठरवू का?`,
+        slotAgain: `आम्ही ${hoursMr} उपलब्ध असतो — उद्या सकाळी ११ वाजताची वेळ तुम्हाला जमेल का?`,
+        done: (n: string, s: string) =>
+          industry === 'ngo'
+            ? `धन्यवाद${n ? ` ${n}` : ''}! मी ${clinic.clinicName} साठी तुमची नोंद${s ? ` (${s})` : ''} पक्की केली आहे. आमची टीम लवकरच संपर्क करेल.`
+            : `झालं बघा${n ? ` ${n}` : ''}! मी ${clinic.clinicName} साठी${s ? ` ${s}` : ''} नोंदवलं आहे.`,
+        urgent:
+          industry === 'ngo'
+            ? `ही तातडीची मदत वाटतेय. कृपया लगेच ${clinic.clinicPhone} वर कॉल करा.`
+            : `अरेरे, तुम्हाला खूपच त्रास होतोय वाटतं! कृपया लगेच ${clinic.clinicPhone} वर कॉल करा किंवा जवळच्या हॉस्पिटलमध्ये जा.`,
+        retry: 'फक्त हो किंवा नाही सांगा — ही नोंद पक्की करू का?',
+        faqHours: `आमचं केंद्र रोज ${hoursMr} चालू असतं.`,
+        faqFee:
+          industry === 'ngo'
+            ? `${clinic.clinicName} (${clinic.consultFee}) मार्फत तुम्ही देणगी किंवा स्वयंसेवक म्हणून मदत करू शकता. तुमची माहिती नोंदवू का?`
+            : `तपासणी फी ${clinic.consultFee} आहे. पुढच्या उपचारांचा खर्च डॉक्टर तपासल्यावर सांगतील.`,
+        faqAddr: `आमचा पत्ता आहे: ${clinic.address}.`,
+        faqServices:
+          industry === 'dermatologist'
+            ? `हो नक्की! आमच्याकडे मुरुम, केस गळती, पीआरपी, त्वचेची अ‍ॅलर्जी, पिगमेंटेशन आणि लेझर उपचार केले जातात. अपॉइंटमेंट बुक करू का?`
+            : industry === 'ngo'
+              ? `हो नक्की! आमची संस्था बाल शिक्षण, आरोग्य शिबीर, महिला सक्षमीकरण आणि मदत कार्यात काम करते व 80G देणगी स्वीकारते. तुमची नोंद घेऊ का?`
+              : `हो नक्की! आमच्याकडे तपासणी, दात स्वच्छ करणं, फिलिंग, रूट कनाल, ब्रेसेस आणि दात काढणं हे सगळं होतं. अपॉइंटमेंट बुक करू का?`,
+        faqDoctor:
+          industry === 'ngo'
+            ? `आमची टीम ${hoursMr} उपलब्ध असते. कॉलबॅक ठरवू का?`
+            : `आमचे अनुभवी डॉक्टर ${hoursMr} क्लिनिकमध्ये असतात. तुमची वेळ ठरवू का?`,
         faqPay: `हो चालतं की! यूपीआय, गुगल पे, कार्ड आणि कॅश सगळं स्वीकारलं जातं.`,
         greeting: `मी मस्त आहे, धन्यवाद! सांगा ना, आज ${clinic.clinicName} मधून मी तुम्हाला कशी मदत करू?`,
-        who: `मी अदिती बोलतेय, ${clinic.clinicName} च्या रिसेप्शनवरून. सांगा, काय मदत करू शकते?`,
+        who: `मी ${agentName} बोलतेय, ${clinic.clinicName} मधून. सांगा, काय मदत करू शकते?`,
         thanks: `तुमचे खूप आभार! काही लागलं तर नक्की कॉल करा.`,
       },
     })[l];
 
   let replyText = '';
   let nextStep: ReceptionistStep = step;
+  let nextStepId: string | undefined = currentStepId;
   let urgent = false;
-  const extracted = { ...currentTicket, confirmed: false };
+  const extracted = {
+    name: currentTicket.name,
+    phone: currentTicket.phone,
+    reason: currentTicket.reason,
+    slotText: currentTicket.slotText,
+    customAnswers: { ...(currentTicket.customAnswers ?? {}) },
+    confirmed: false,
+  };
+
+  const activeStepObj =
+    (currentStepId ? activeSteps.find((s) => s.id === currentStepId) : null) ??
+    activeSteps.find((s) => s.kind === step) ??
+    findNextPendingStep(workflow, {
+      langConfirmed: true,
+      reason: extracted.reason,
+      name: extracted.name,
+      phone: extracted.phone,
+      slotText: extracted.slotText,
+      customAnswers: extracted.customAnswers,
+    });
+
+  const isServiceInquiry =
+    /(\?|do you|can you|are you|are there|is there|offer|provide|available|services|treatments|what all|which|होतं का|करता का|मिळतं का|आहे का|होता है|करते हैं|मिलता है|उपलब्ध|क्या आप|karta ka|karte hain|hota hai|milta hai|aahe ka)/i.test(
+      userText,
+    );
 
   const answerFaqIfAny = (): string | null => {
-    if (step === 'phone' && /\d{6,}/.test(norm)) return null;
+    if (activeStepObj?.kind === 'phone' && /\d{6,}/.test(norm)) return null;
     if (FAQ_HOURS.test(userText)) return copyFor(activeLang).faqHours;
     if (FAQ_FEE.test(userText)) return copyFor(activeLang).faqFee;
     if (FAQ_ADDR.test(userText)) return copyFor(activeLang).faqAddr;
-    if (FAQ_SERVICES.test(userText)) return copyFor(activeLang).faqServices;
+    if (
+      FAQ_SERVICES.test(userText) &&
+      (isServiceInquiry || (activeStepObj?.kind !== 'reason' && activeStepObj?.kind !== 'custom'))
+    ) {
+      return copyFor(activeLang).faqServices;
+    }
     if (FAQ_DOCTOR.test(userText)) return copyFor(activeLang).faqDoctor;
     if (FAQ_PAYMENT.test(userText)) return copyFor(activeLang).faqPay;
     if (WHO_RE.test(userText)) return copyFor(activeLang).who;
@@ -272,35 +445,91 @@ export function runStaticClinicTurn(params: {
     return null;
   };
 
-  if (URGENT_RE.test(userText) || URGENT_RE.test(norm)) {
+  const advanceToNext = (langConfirmedNow = true) => {
+    const nextPending = findNextPendingStep(workflow, {
+      langConfirmed: langConfirmedNow,
+      reason: extracted.reason,
+      name: extracted.name,
+      phone: extracted.phone,
+      slotText: extracted.slotText,
+      customAnswers: extracted.customAnswers,
+      confirmed: extracted.confirmed,
+    });
+    if (!nextPending) {
+      extracted.confirmed = true;
+      nextStep = 'done';
+      nextStepId = 'done';
+      return copyFor(activeLang).done(extracted.name || '', extracted.slotText || '');
+    }
+    nextStep = nextPending.kind;
+    nextStepId = nextPending.id;
+    return promptForWorkflowStep(nextPending, activeLang, industry, clinic, extracted);
+  };
+
+  if (hasUrgentKeyword(userText, norm, workflow.urgentKeywords)) {
     urgent = true;
     extracted.reason = extracted.reason || userText.slice(0, 120);
     nextStep = 'handover';
+    nextStepId = 'handover';
     replyText = copyFor(activeLang).urgent;
   } else if (step === 'language') {
     const pureLang = isPureLangChoice(userText);
     if (pureLang) {
       activeLang = pureLang;
-      nextStep = 'reason';
-      replyText = copyFor(activeLang).langConfirm;
+      const firstAfterLang = findNextPendingStep(workflow, {
+        langConfirmed: true,
+        reason: extracted.reason,
+        name: extracted.name,
+        phone: extracted.phone,
+        slotText: extracted.slotText,
+        customAnswers: extracted.customAnswers,
+        confirmed: false,
+      });
+      if (!firstAfterLang) {
+        extracted.confirmed = true;
+        nextStep = 'done';
+        nextStepId = 'done';
+        replyText = copyFor(activeLang).done('', '');
+      } else {
+        nextStep = firstAfterLang.kind;
+        nextStepId = firstAfterLang.id;
+        const prefix =
+          activeLang === 'hi'
+            ? 'जी बिल्कुल, हम हिंदी में बात करते हैं!'
+            : activeLang === 'mr'
+              ? 'हो नक्की, आपण मराठीत बोलूया!'
+              : "Of course, let's speak in English!";
+        replyText = `${prefix} ${promptForWorkflowStep(firstAfterLang, activeLang, industry, clinic, extracted)}`;
+      }
     } else if (inferredLang) {
       activeLang = inferredLang;
       const faq = answerFaqIfAny();
       if (faq) {
-        nextStep = 'reason';
+        const nextPending = findNextPendingStep(workflow, {
+          langConfirmed: true,
+          reason: extracted.reason,
+          name: extracted.name,
+          phone: extracted.phone,
+          slotText: extracted.slotText,
+          customAnswers: extracted.customAnswers,
+          confirmed: false,
+        });
+        nextStep = nextPending?.kind ?? 'reason';
+        nextStepId = nextPending?.id ?? 'reason';
         replyText = faq;
       } else {
         extracted.reason = userText.slice(0, 120);
-        nextStep = 'name';
-        replyText = copyFor(activeLang).askName;
+        replyText = advanceToNext(true);
       }
     } else {
       const faq = answerFaqIfAny();
       if (faq) {
         nextStep = 'language';
+        nextStepId = 'language';
         replyText = faq;
       } else {
         nextStep = 'language';
+        nextStepId = 'language';
         replyText = copyFor(activeLang).askLanguage;
       }
     }
@@ -308,65 +537,75 @@ export function runStaticClinicTurn(params: {
     const faq = answerFaqIfAny();
     if (faq) {
       replyText = faq;
-    } else if (step === 'reason') {
+    } else if (step === 'reason' || activeStepObj?.kind === 'reason') {
       extracted.reason = userText.slice(0, 120);
       const maybeSlot = parseSlot(userText, clinic.openHour, clinic.closeHour, activeLang);
       if (maybeSlot) extracted.slotText = maybeSlot;
-      nextStep = 'name';
-      replyText = copyFor(activeLang).askName;
-    } else if (step === 'name') {
+      replyText = advanceToNext(true);
+    } else if (activeStepObj?.kind === 'custom') {
+      extracted.customAnswers[activeStepObj.id] = userText.trim().slice(0, 140);
+      replyText = advanceToNext(true);
+    } else if (activeStepObj?.kind === 'name') {
       extracted.name = extractName(userText);
       const maybePhone = extractPhone(userText);
-      if (maybePhone) {
-        extracted.phone = maybePhone;
-        nextStep = extracted.slotText ? 'confirm' : 'slot';
-        replyText = extracted.slotText ? copyFor(activeLang).confirm(extracted.slotText) : copyFor(activeLang).askSlot;
-      } else {
-        nextStep = 'phone';
-        replyText = copyFor(activeLang).askPhone(extracted.name);
-      }
-    } else if (step === 'phone') {
+      if (maybePhone) extracted.phone = maybePhone;
+      replyText = advanceToNext(true);
+    } else if (activeStepObj?.kind === 'phone') {
       const p = extractPhone(userText);
       if (!p) {
         replyText = copyFor(activeLang).phoneAgain;
       } else {
         extracted.phone = p;
-        if (extracted.slotText) {
-          nextStep = 'confirm';
-          replyText = copyFor(activeLang).confirm(extracted.slotText);
-        } else {
-          nextStep = 'slot';
-          replyText = copyFor(activeLang).askSlot;
-        }
+        replyText = advanceToNext(true);
       }
-    } else if (step === 'slot') {
+    } else if (activeStepObj?.kind === 'slot') {
       const s = parseSlot(userText, clinic.openHour, clinic.closeHour, activeLang);
       if (!s) {
         replyText = copyFor(activeLang).slotAgain;
       } else {
         extracted.slotText = s;
-        nextStep = 'confirm';
-        replyText = copyFor(activeLang).confirm(s);
+        replyText = advanceToNext(true);
       }
-    } else if (step === 'confirm') {
+    } else if (activeStepObj?.kind === 'confirm' || step === 'confirm') {
       const maybeNewSlot = parseSlot(userText, clinic.openHour, clinic.closeHour, activeLang);
       if (isNo(norm)) {
         if (maybeNewSlot) {
           extracted.slotText = maybeNewSlot;
           nextStep = 'confirm';
-          replyText = copyFor(activeLang).confirm(maybeNewSlot);
+          nextStepId = activeStepObj?.id ?? 'confirm';
+          replyText = promptForWorkflowStep(
+            activeStepObj ?? { id: 'confirm', kind: 'confirm', enabled: true, label: 'Confirm', promptHint: '' },
+            activeLang,
+            industry,
+            clinic,
+            extracted,
+          );
         } else {
-          nextStep = 'slot';
-          replyText = copyFor(activeLang).slotAgain;
+          const slotStep = activeSteps.find((s) => s.kind === 'slot');
+          if (slotStep) {
+            nextStep = 'slot';
+            nextStepId = slotStep.id;
+            replyText = copyFor(activeLang).slotAgain;
+          } else {
+            replyText = copyFor(activeLang).retry;
+          }
         }
       } else if (isYes(norm) || isYes(userText)) {
         extracted.confirmed = true;
         nextStep = 'done';
-        replyText = copyFor(activeLang).done(extracted.name || 'Patient', extracted.slotText || 'your slot');
+        nextStepId = 'done';
+        replyText = copyFor(activeLang).done(extracted.name || '', extracted.slotText || '');
       } else if (maybeNewSlot) {
         extracted.slotText = maybeNewSlot;
         nextStep = 'confirm';
-        replyText = copyFor(activeLang).confirm(maybeNewSlot);
+        nextStepId = activeStepObj?.id ?? 'confirm';
+        replyText = promptForWorkflowStep(
+          activeStepObj ?? { id: 'confirm', kind: 'confirm', enabled: true, label: 'Confirm', promptHint: '' },
+          activeLang,
+          industry,
+          clinic,
+          extracted,
+        );
       } else {
         replyText = copyFor(activeLang).retry;
       }
@@ -381,11 +620,13 @@ export function runStaticClinicTurn(params: {
     id: params.sessionId,
     clinicId: clinic.clinicId,
     clinicName: clinic.clinicName,
+    industry: preset.id,
     language: activeLang,
     patientName: extracted.name || '',
     mobile: extracted.phone || '',
     reason: extracted.reason || '',
     preferredSlot: extracted.slotText || '',
+    customAnswers: Object.keys(extracted.customAnswers).length > 0 ? extracted.customAnswers : undefined,
     urgent,
     status: urgent ? 'escalated' : extracted.confirmed ? 'confirmed' : 'in_progress',
     deliveryChannel: 'in_app',
@@ -397,6 +638,7 @@ export function runStaticClinicTurn(params: {
   return {
     replyText,
     step: nextStep,
+    currentStepId: nextStepId,
     urgent,
     extracted,
     latencyMs,
@@ -405,3 +647,4 @@ export function runStaticClinicTurn(params: {
     ticket,
   };
 }
+

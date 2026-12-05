@@ -1,6 +1,47 @@
 export type LanguageCode = 'en' | 'hi' | 'mr';
 
-export type ReceptionistStep = 'idle' | 'language' | 'reason' | 'name' | 'phone' | 'slot' | 'confirm' | 'handover' | 'done';
+export type IndustryId = 'dental' | 'dermatologist' | 'ngo';
+
+export type WorkflowStepKind =
+  | 'language'
+  | 'reason'
+  | 'name'
+  | 'phone'
+  | 'slot'
+  | 'custom'
+  | 'confirm';
+
+export type ReceptionistStep =
+  | 'idle'
+  | 'language'
+  | 'reason'
+  | 'name'
+  | 'phone'
+  | 'slot'
+  | 'custom'
+  | 'confirm'
+  | 'handover'
+  | 'done';
+
+export interface WorkflowStepConfig {
+  id: string;
+  kind: WorkflowStepKind;
+  enabled: boolean;
+  label: string;
+  promptHint: string;
+  quickReplies?: string[];
+}
+
+export interface IndustryWorkflowConfig {
+  industry: IndustryId;
+  agentName: string;
+  greetingLine: string;
+  servicesSummary: string;
+  urgentKeywords: string[];
+  escalationMessage: string;
+  closingNote: string;
+  steps: WorkflowStepConfig[];
+}
 
 export interface ClinicConfig {
   clinicId: string;
@@ -11,6 +52,8 @@ export interface ClinicConfig {
   address: string;
   openHour: number;
   closeHour: number;
+  industry?: IndustryId;
+  workflow?: IndustryWorkflowConfig;
   leadWebhookUrl?: string;
 }
 
@@ -33,11 +76,13 @@ export interface FrontDeskTicket {
   id: string;
   clinicId: string;
   clinicName: string;
+  industry?: IndustryId;
   language: LanguageCode;
   patientName: string;
   mobile: string;
   reason: string;
   preferredSlot: string;
+  customAnswers?: Record<string, string>;
   urgent: boolean;
   status: 'in_progress' | 'confirmed' | 'escalated' | 'dispatched';
   deliveryChannel: 'aws_lambda' | 'webhook' | 'in_app';
@@ -99,16 +144,18 @@ export interface OAuthSessionState {
 export interface VoiceTurnResult {
   replyText: string;
   step: ReceptionistStep;
+  currentStepId?: string;
   urgent: boolean;
   extracted: {
     name?: string;
     phone?: string;
     reason?: string;
     slotText?: string;
+    customAnswers?: Record<string, string>;
     confirmed?: boolean;
   };
   latencyMs: number;
   ttfbMs: number;
-  engine: 'gemini-3.8-live' | 'gemini-4-hydrogen' | 'safety-guardrail';
+  engine: 'gemini-3.8-live' | 'gemini-2.5-flash' | 'gemini-4-hydrogen' | 'safety-guardrail';
   ticket: FrontDeskTicket;
 }

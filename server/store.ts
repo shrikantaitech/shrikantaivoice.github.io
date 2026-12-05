@@ -71,11 +71,13 @@ export function upsertTicket(input: {
   id: string;
   clinicId: string;
   clinicName: string;
+  industry?: FrontDeskTicket['industry'];
   language: LanguageCode;
   patientName?: string;
   mobile?: string;
   reason?: string;
   preferredSlot?: string;
+  customAnswers?: Record<string, string>;
   urgent?: boolean;
   status?: FrontDeskTicket['status'];
   deliveryChannel?: FrontDeskTicket['deliveryChannel'];
@@ -86,6 +88,10 @@ export function upsertTicket(input: {
   const mergedMobile = input.mobile ?? existing?.mobile ?? '';
   const mergedReason = input.reason ?? existing?.reason ?? '';
   const mergedSlot = input.preferredSlot ?? existing?.preferredSlot ?? '';
+  const mergedCustom =
+    existing?.customAnswers || input.customAnswers
+      ? { ...(existing?.customAnswers ?? {}), ...(input.customAnswers ?? {}) }
+      : undefined;
   const mergedUrgent = Boolean(input.urgent ?? existing?.urgent);
   const mergedStatus: FrontDeskTicket['status'] =
     input.status ?? (mergedUrgent ? 'escalated' : existing?.status ?? 'in_progress');
@@ -108,11 +114,13 @@ export function upsertTicket(input: {
     id: input.id,
     clinicId: input.clinicId,
     clinicName: input.clinicName,
+    industry: input.industry ?? existing?.industry,
     language: input.language,
     patientName: mergedName,
     mobile: mergedMobile,
     reason: mergedReason,
     preferredSlot: mergedSlot,
+    customAnswers: mergedCustom,
     urgent: mergedUrgent,
     status: mergedStatus,
     deliveryChannel: input.deliveryChannel ?? existing?.deliveryChannel ?? 'in_app',
